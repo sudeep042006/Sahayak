@@ -4,7 +4,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 import uvicorn
@@ -14,6 +14,10 @@ from app.config.settings import STATIC_DIR, settings
 from app.modules.catalog.router import router as catalog_router
 from app.modules.orders.router import router as orders_router
 from app.modules.users.router import router as users_router
+from app.modules.ops.controller import seed_ops
+from app.modules.ops import model as ops_models  # noqa: F401 - registers tables for create_all
+from app.modules.ops.router import router as ops_router
+from app.modules.realtime import router as realtime_router
 from app.modules.voice.controller import LIVE_STATUS, SIMULATION_STATUS
 from app.modules.workspace.router import router as workspace_router
 from app.modules.voice.tracking import router as tracking_router
@@ -27,6 +31,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     init_db()
     with SessionLocal() as db:
         seed_database(db)
+        seed_ops(db)
     yield
 
 
@@ -45,6 +50,8 @@ def create_app() -> FastAPI:
     application.include_router(voice_router)
     application.include_router(tracking_router)
     application.include_router(workspace_router)
+    application.include_router(ops_router)
+    application.include_router(realtime_router)
 
     @application.get("/api/health", tags=["health"])
     def health_check() -> dict[str, object]:
@@ -83,6 +90,13 @@ def create_app() -> FastAPI:
 
     @application.get("/", include_in_schema=False)
     def serve_static_index() -> FileResponse:
+        return FileResponse((frontend if built else STATIC_DIR) / "index.html")
+
+    @application.get("/{full_path:path}", include_in_schema=False)
+    def serve_spa_route(full_path: str) -> FileResponse:
+        """Serve the SPA for /customer/* and /pharmacy/* history routes."""
+        if full_path.startswith(("api/", "static/", "assets/")):
+            raise HTTPException(status_code=404, detail="Not found")
         return FileResponse((frontend if built else STATIC_DIR) / "index.html")
 
     return application

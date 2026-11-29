@@ -1,35 +1,104 @@
 import React, {useEffect, useState} from 'react'
 import {createRoot} from 'react-dom/client'
-import {Activity, ArrowRight, AudioLines, Box, Headphones, LayoutGrid, Mic, ShieldCheck, Store} from 'lucide-react'
-import {Customer} from './customer'
-import {Pharmacy} from './pharmacy'
-import {Captain} from './captain'
-import {Site,Access} from './site'
-import {Care} from './workspaces'
-import './style.css'
-import './workspace.css'
+import './app.css'
+import {ToastProvider} from './components/ui'
+import {Access} from './auth'
+import {CustomerApp} from './customer/CustomerApp'
+import {PharmacyApp} from './pharmacy/PharmacyApp'
+import {Site} from './site'
+import {installPointerSpotlight} from './effects'
+import {applyPrefs, getPrefs, getSession, ROLE} from './session'
+import {match, navigate, usePath} from './router'
 
-export function Brand() {
-  return <a className="brand" href="#/" aria-label="Sahayak home"><span className="brand-mark"><AudioLines size={22}/></span>Sahayak</a>
+const PHARMACY_PAGES = new Set(['dashboard', 'orders', 'prescriptions', 'inventory', 'procurement', 'pre-orders', 'suppliers', 'policies', 'analytics', 'settings'])
+const PHARMACY_HOME = '/pharmacy/dashboard'
+const CUSTOMER_HOME = '/customer/app'
+
+function LegacyRoute({path}) {
+  const captain = match('/captain/:token', path)
+  const [ready, setReady] = useState(false)
+  const [component, setComponent] = useState(null)
+  useEffect(() => {
+    let live = true
+    ;(async () => {
+      await import('./style.css')
+      await import('./workspace.css')
+      if (!live) return
+      if (captain) {
+        const {Captain} = await import('./captain')
+        if (live) setComponent(() => <Captain Brand={() => <a className="brand" href="/"><span className="brand-mark">S</span>Sahayak</a>} token={captain.token}/>)
+      } else {
+        const {Care} = await import('./workspaces')
+        if (live) setComponent(() => <Care Brand={() => <a className="brand" href="/"><span className="brand-mark">S</span>Sahayak</a>}/>)
+      }
+      if (live) setReady(true)
+    })()
+    return () => { live = false }
+  }, [path])
+  if (!ready || !component) return <div className="route-loading">Loading…</div>
+  return component
+}
+
+function Guard({role, children}) {
+  const session = getSession()
+  useEffect(() => {
+    if (!session) navigate(role === ROLE.CUSTOMER ? '/customer/login' : '/pharmacy/login', {replace: true})
+    else if (session.role !== role) navigate(session.role === ROLE.CUSTOMER ? CUSTOMER_HOME : PHARMACY_HOME, {replace: true})
+  }, [session?.role, session?.userId, role])
+  if (!session || session.role !== role) return <div className="route-loading">Checking your session…</div>
+  return children
 }
 
 function App() {
-  const [page,setPage] = useState(location.hash)
+  const [path] = usePath()
+  const [, force] = useState(0)
   useEffect(() => {
-    const change = () => {setPage(location.hash); window.scrollTo(0,0)}
-    window.addEventListener('hashchange',change)
-    return () => window.removeEventListener('hashchange',change)
-  },[])
+    applyPrefs(getPrefs())
+    const stopSpotlight = installPointerSpotlight()
+    const update = () => { applyPrefs(getPrefs()); force(value => value + 1) }
+    window.addEventListener('sahayak:session', update)
+    window.addEventListener('sahayak:prefs', update)
+    return () => {
+      stopSpotlight()
+      window.removeEventListener('sahayak:session', update)
+      window.removeEventListener('sahayak:prefs', update)
+    }
+  }, [])
   useEffect(() => {
-    document.title = page === '#/customer' ? 'Voice assistant · Sahayak' : page === '#/pharmacy' ? 'Pharmacy desk · Sahayak' : 'Sahayak · Medicine made simpler'
-  },[page])
-  const captain = /^#\/captain\/([A-Za-z0-9_-]{43})$/.exec(page)
-  if (captain) return <Captain Brand={Brand} token={captain[1]}/>
-  if (page === '#/customer') return <Customer Brand={Brand}/>
-  if (page === '#/pharmacy') return <Pharmacy Brand={Brand}/>
-  if (page === '#/care') return <Care Brand={Brand}/>
-  if (page === '#/login' || page === '#/signup') return <Access key={page} Brand={Brand} signup={page === '#/signup'}/>
-  return <Site Brand={Brand}/>
+    const titles = {
+      '/': 'Sahayak · Voice-first healthcare & pharmacy',
+      '/customer/login': 'Customer sign in · Sahayak',
+      '/customer/register': 'Customer registration · Sahayak',
+      '/pharmacy/login': 'Pharmacy sign in · Sahayak',
+      '/pharmacy/register': 'Pharmacy registration · Sahayak',
+    }
+    document.title = titles[path] || 'Sahayak workspace'
+  }, [path])
+
+  if (path === '/') return <Site/>
+  if (path === '/customer/login') return <Access role={ROLE.CUSTOMER} mode="login"/>
+  if (path === '/customer/register') return <Access role={ROLE.CUSTOMER} mode="register"/>
+  if (path === '/pharmacy/login') return <Access role={ROLE.PHARMACIST} mode="login"/>
+  if (path === '/pharmacy/register') return <Access role={ROLE.PHARMACIST} mode="register"/>
+  if (path === '/customer/app') return <Guard role={ROLE.CUSTOMER}><CustomerApp/></Guard>
+  const conversation = match('/customer/conversations/:id', path)
+  if (conversation) return <Guard role={ROLE.CUSTOMER}><CustomerApp conversationId={conversation.id}/></Guard>
+  const pharmacyPage = match('/pharmacy/:page', path)
+  if (pharmacyPage) {
+    const page = PHARMACY_PAGES.has(pharmacyPage.page) ? pharmacyPage.page : 'dashboard'
+    const selected = new URLSearchParams(location.search).get('order')
+    return <Guard role={ROLE.PHARMACIST}><PharmacyApp page={page}
+      navigatePage={id => navigate(`/pharmacy/${id}`, {replace: false})}
+      selectedId={selected} onSelectOrder={id => {
+        const url = new URL(location.href)
+        url.searchParams.set('order', id)
+        history.replaceState({}, '', url)
+      }}/></Guard>
+  }
+  if (path === '/care') return <Guard role={ROLE.CUSTOMER}><LegacyRoute path={path}/></Guard>
+  const captain = match('/captain/:token', path)
+  if (captain) return <LegacyRoute path={path}/>
+  return <div className="not-found"><h1>Page not found</h1><p>The page you requested does not exist.</p><button className="btn btn-primary" onClick={() => navigate('/')}>Return home</button></div>
 }
 
-createRoot(document.getElementById('root')).render(<App/>)
+createRoot(document.getElementById('root')).render(<ToastProvider><App/></ToastProvider>)

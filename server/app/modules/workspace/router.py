@@ -56,6 +56,16 @@ def routines(eid: int, body: RoutineIn, db: Session = Depends(get_db)):
     return {"saved": True}
 
 
+@router.delete("/customer/{eid}/routines/{rid}")
+def delete_routine(eid: int, rid: int, db: Session = Depends(get_db)):
+    row = db.get(Routine, rid)
+    if not row or row.elder_id != eid:
+        raise HTTPException(404, "Reminder not found.")
+    db.delete(row)
+    db.commit()
+    return {"deleted": True}
+
+
 @router.get("/pharmacy/{pid}")
 def pharmacy(pid: int, db: Session = Depends(get_db)):
     get_pharmacy_or_404(db, pid)
