@@ -1,0 +1,293 @@
+{
+  "version": "1.0",
+  "country": "IN",
+  "schedules": {
+    "OTC": {
+      "blocked": false,
+      "requires_prescription": false,
+      "pharmacist_verification_required": false,
+      "display_label": "Over-The-Counter (OTC)",
+      "message_en": "Allowed without prescription.",
+      "message_mr": "डॉक्टरांच्या चिठ्ठीशिवाय उपलब्ध आहे.",
+      "message_hi": "बिना डॉक्टर की पर्ची के उपलब्ध है।"
+    },
+    "Schedule H": {
+      "blocked": false,
+      "requires_prescription": true,
+      "pharmacist_verification_required": true,
+      "display_label": "Schedule H (Prescription Required)",
+      "message_en": "Schedule H medicine: valid prescription verification required by pharmacist before dispensing.",
+      "message_mr": "शेड्यूल H औषध: देण्यापूर्वी फार्मसिस्टकडून डॉक्टरांच्या चिठ्ठीची पडताळणी आवश्यक आहे.",
+      "message_hi": "शेड्यूल H दवा: देने से पहले फार्मासिस्ट द्वारा डॉक्टर की पर्ची की जांच जरूरी है।"
+    },
+    "Schedule H1": {
+      "blocked": false,
+      "requires_prescription": true,
+      "pharmacist_verification_required": true,
+      "display_label": "Schedule H1 (Strict Prescription & Register)",
+      "message_en": "Schedule H1 medicine: strict prescription verification and H1 register entry required by pharmacist.",
+      "message_mr": "शेड्यूल H1 औषध: डॉक्टरांची चिठ्ठी आणि नोंदवहीत नोंद आवश्यक आहे.",
+      "message_hi": "शेड्यूल H1 दवा: सख्त डॉक्टर की पर्ची और H1 रजिस्टर में दर्ज करना आवश्यक है।"
+    },
+    "Schedule X": {
+      "blocked": true,
+      "requires_prescription": true,
+      "pharmacist_verification_required": true,
+      "display_label": "Schedule X (Blocked Controlled Substance)",
+      "message_en": "Blocked: Schedule X controlled medicines cannot be ordered through Sahayak.",
+      "message_mr": "बंद आहे: शेड्यूल X नियंत्रित औषधे सहाय्यक वरून मागवता येत नाहीत. कृपया थेट डॉक्टरांना भेटा.",
+      "message_hi": "रोका गया: शेड्यूल X नियंत्रित दवाइयां सहायक से नहीं मंगाई जा सकतीं। कृपया डॉक्टर से मिलें।"
+    }
+  },
+  "medicines": [
+    {
+      "code": "MED-001",
+      "name": "Telma 40",
+      "generic_name": "Telmisartan 40mg",
+      "category": "Blood Pressure",
+      "schedule": "Schedule H",
+      "unit_label": "1 strip (15 tabs)",
+      "price_inr": 220.0,
+      "in_stock": true,
+      "aliases": [
+        "telma 40",
+        "telma",
+        "telmisartan",
+        "telmisartan 40",
+        "bp tablet",
+        "bp chi goli",
+        "bp ki goli"
+      ]
+    },
+    {
+      "code": "MED-002",
+      "name": "Glycomet-GP 2",
+      "generic_name": "Glimepiride 2mg + Metformin 500mg",
+      "category": "Diabetes",
+      "schedule": "Schedule H",
+      "unit_label": "1 strip (15 tabs)",
+      "price_inr": 145.0,
+      "in_stock": true,
+      "aliases": [
+        "glycomet-gp 2",
+        "glycomet gp 2",
+        "glycomet gp",
+        "glycomet",
+        "sugar tablet",
+        "sugar chi goli",
+        "sugar ki goli"
+      ]
+    },
+    {
+      "code": "MED-003",
+      "name": "Shelcal 500",
+      "generic_name": "Calcium 500mg + Vitamin D3",
+      "category": "Calcium & Bone",
+      "schedule": "OTC",
+      "unit_label": "1 strip (15 tabs)",
+      "price_inr": 130.0,
+      "in_stock": true,
+      "aliases": [
+        "shelcal 500",
+        "shelcal",
+        "calcium",
+        "calcium tablet",
+        "haddi ki goli"
+      ]
+    },
+    {
+      "code": "MED-004",
+      "name": "Dolo 650",
+      "generic_name": "Paracetamol 650mg",
+      "category": "Fever & Pain",
+      "schedule": "OTC",
+      "unit_label": "1 strip (15 tabs)",
+      "price_inr": 34.0,
+      "in_stock": true,
+      "aliases": [
+        "dolo 650",
+        "dolo",
+        "paracetamol 650",
+        "tapachi goli",
+        "bukhar ki goli"
+      ]
+    },
+    {
+      "code": "MED-005",
+      "name": "Crocin Advance",
+      "generic_name": "Paracetamol 500mg",
+      "category": "Fever & Pain",
+      "schedule": "OTC",
+      "unit_label": "1 strip (15 tabs)",
+      "price_inr": 22.0,
+      "in_stock": true,
+      "aliases": [
+        "crocin advance",
+        "crocin",
+        "paracetamol 500"
+      ]
+    },
+    {
+      "code": "MED-006",
+      "name": "Digene Gel Mint",
+      "generic_name": "Magnesium Hydroxide + Simethicone",
+      "category": "Acidity & Digestion",
+      "schedule": "OTC",
+      "unit_label": "1 bottle (200 ml)",
+      "price_inr": 155.0,
+      "in_stock": true,
+      "aliases": [
+        "digene gel mint",
+        "digene",
+        "acidity syrup",
+        "antacid"
+      ]
+    },
+    {
+      "code": "MED-007",
+      "name": "Electral ORS",
+      "generic_name": "Oral Rehydration Salts",
+      "category": "Hydration",
+      "schedule": "OTC",
+      "unit_label": "1 sachet (21.8g)",
+      "price_inr": 23.0,
+      "in_stock": true,
+      "aliases": [
+        "electral ors",
+        "electral",
+        "ors",
+        "ors packet"
+      ]
+    },
+    {
+      "code": "MED-008",
+      "name": "Volini Pain Spray",
+      "generic_name": "Diclofenac Diethylamine Topical",
+      "category": "Joint & Muscle Pain",
+      "schedule": "OTC",
+      "unit_label": "1 bottle (60g)",
+      "price_inr": 190.0,
+      "in_stock": true,
+      "aliases": [
+        "volini pain spray",
+        "volini spray",
+        "volini",
+        "pain spray"
+      ]
+    },
+    {
+      "code": "MED-009",
+      "name": "Ecosprin 75",
+      "generic_name": "Aspirin 75mg",
+      "category": "Cardiac Care",
+      "schedule": "Schedule H",
+      "unit_label": "1 strip (14 tabs)",
+      "price_inr": 6.0,
+      "in_stock": true,
+      "aliases": [
+        "ecosprin 75",
+        "ecosprin",
+        "aspirin 75"
+      ]
+    },
+    {
+      "code": "MED-010",
+      "name": "Atorva 10",
+      "generic_name": "Atorvastatin 10mg",
+      "category": "Cholesterol",
+      "schedule": "Schedule H",
+      "unit_label": "1 strip (15 tabs)",
+      "price_inr": 75.0,
+      "in_stock": true,
+      "aliases": [
+        "atorva 10",
+        "atorva",
+        "atorvastatin 10",
+        "cholesterol tablet"
+      ]
+    },
+    {
+      "code": "MED-011",
+      "name": "Pan-D",
+      "generic_name": "Pantoprazole 40mg + Domperidone 30mg",
+      "category": "Gastric Protection",
+      "schedule": "Schedule H",
+      "unit_label": "1 strip (15 caps)",
+      "price_inr": 195.0,
+      "in_stock": true,
+      "aliases": [
+        "pan-d",
+        "pan d",
+        "pan 40",
+        "pantoprazole",
+        "pantop",
+        "gas tablet"
+      ]
+    },
+    {
+      "code": "MED-012",
+      "name": "Augmentin 625 Duo",
+      "generic_name": "Amoxicillin 500mg + Clavulanic Acid 125mg",
+      "category": "Antibiotic",
+      "schedule": "Schedule H1",
+      "unit_label": "1 strip (10 tabs)",
+      "price_inr": 205.0,
+      "in_stock": true,
+      "aliases": [
+        "augmentin 625 duo",
+        "augmentin 625",
+        "augmentin",
+        "amoxicillin 625"
+      ]
+    },
+    {
+      "code": "MED-013",
+      "name": "Azithral 500",
+      "generic_name": "Azithromycin 500mg",
+      "category": "Antibiotic",
+      "schedule": "Schedule H1",
+      "unit_label": "1 strip (5 tabs)",
+      "price_inr": 132.0,
+      "in_stock": true,
+      "aliases": [
+        "azithral 500",
+        "azithral",
+        "azithromycin 500"
+      ]
+    },
+    {
+      "code": "MED-014",
+      "name": "Alprazolam 0.5mg",
+      "generic_name": "Alprazolam 0.5mg",
+      "category": "Psychotropic / Anxiolytic",
+      "schedule": "Schedule X",
+      "unit_label": "1 strip (10 tabs)",
+      "price_inr": 45.0,
+      "in_stock": true,
+      "aliases": [
+        "alprazolam 0.5mg",
+        "alprazolam 0.5",
+        "alprazolam",
+        "alprax",
+        "alprax 0.5"
+      ]
+    },
+    {
+      "code": "MED-015",
+      "name": "Diazepam 5mg",
+      "generic_name": "Diazepam 5mg",
+      "category": "Psychotropic / Sedative",
+      "schedule": "Schedule X",
+      "unit_label": "1 strip (10 tabs)",
+      "price_inr": 38.0,
+      "in_stock": true,
+      "aliases": [
+        "diazepam 5mg",
+        "diazepam 5",
+        "diazepam",
+        "valium"
+      ]
+    }
+  ]
+}
+
