@@ -5,7 +5,7 @@ import {Button, ConfirmDialog, Field, GlassComposer, GlassDrawer, GlassHeader, G
 import {Markdown} from '../components/Markdown'
 import {VoiceOrb} from '../components/VoiceOrb'
 import {LANGUAGES, t} from '../i18n'
-import {Link, navigate} from '../router'
+import {navigate} from '../router'
 import {clearSession, getPrefs, getSession, setPrefs} from '../session'
 import {useRealtime, publishLocal} from '../transport'
 import {addMessage, conversationPreview, deleteConversation, ensureConversation, getConversation, groupConversations, listConversations, patchConversation} from './conversations'
@@ -29,69 +29,109 @@ const VOICE_COPY = {
   error: ['Needs your attention', 'Check the message below, then retry.'],
 }
 
-const SIDEBAR_TOOLS = [
-  {id: 'search', label: 'Medicine search', icon: Search, panel: {type: 'MedicineSearchPanel', title: 'Medicine details & nearby prices'}},
-  {id: 'box', label: 'Medicine box', icon: Pill, panel: {type: 'MedicineBoxPanel', title: 'Your medicines'}},
+// kept for backward compat (collapsed rail reuses NAV_TOOLS, defined below Sidebar)
+const SIDEBAR_TOOLS = []
+
+const NAV_TOOLS = [
   {id: 'orders', label: 'Orders', icon: Truck, panel: {type: 'OrderTrackingPanel', title: 'Order tracking'}},
   {id: 'prescriptions', label: 'Prescriptions', icon: FileText, panel: {type: 'PrescriptionViewer', title: 'Prescriptions'}},
+  {id: 'search', label: 'Medicine search', icon: Search, panel: {type: 'MedicineSearchPanel', title: 'Medicine details & nearby prices'}},
+  {id: 'box', label: 'Medicine box', icon: Pill, panel: {type: 'MedicineBoxPanel', title: 'Your medicines'}},
   {id: 'reminders', label: 'Reminders', icon: Clock3, panel: {type: 'ReminderPanel', title: 'Medicine reminders'}},
+  {id: 'help', label: 'Health & safety', icon: ShieldCheck, action: 'help'},
   {id: 'settings', label: 'Settings', icon: Settings2, action: 'settings'},
-  {id: 'help', label: 'Help & safety', icon: CircleHelp, action: 'help'},
 ]
 
-function Sidebar({conversations, activeId, collapsed, width, onToggle, onSelect, onNew, onRename, onDelete, onPin, onOpenTool}) {
+function Sidebar({conversations, session, activeId, collapsed, width, onToggle, onSelect, onNew, onRename, onDelete, onPin, onOpenTool}) {
   const [search, setSearch] = useState('')
   const [editing, setEditing] = useState(null)
   const [draft, setDraft] = useState('')
   const debounced = useDebounced(search, 200)
   const filtered = conversations.filter(item => `${item.title} ${conversationPreview(item)}`.toLowerCase().includes(debounced.toLowerCase()))
   const groups = groupConversations(filtered, {pinned: t('pinned'), today: t('today'), yesterday: t('yesterday'), previousSeven: t('previousSeven'), older: t('older')})
-  return <aside className={`customer-sidebar glass-sidebar glass-standard ${collapsed ? 'collapsed' : ''}`} style={collapsed ? undefined : {width}} aria-label="Conversation workspace">
-    <div className="sidebar-top">
-      {collapsed ? <GlassTooltip label="New conversation"><IconButton icon={Plus} label="New conversation" onClick={onNew}/></GlassTooltip>
-        : <Button variant="dark" icon={Plus} onClick={onNew}>{t('newConversation')}</Button>}
-      <GlassTooltip label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}><IconButton icon={Menu} label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} onClick={onToggle}/></GlassTooltip>
-    </div>
-    {collapsed ? <div className="collapsed-rail">
-      {SIDEBAR_TOOLS.map(tool => <GlassTooltip key={tool.id} label={tool.label}>
+
+  if (collapsed) {
+    return <aside className="customer-sidebar sidebar-collapsed" aria-label="Sidebar (collapsed)">
+      <GlassTooltip label="Expand sidebar"><button className="sidebar-collapse-btn" onClick={onToggle}><Menu size={18}/></button></GlassTooltip>
+      <GlassTooltip label="New conversation"><button className="rail-tool" onClick={onNew}><Plus size={17}/></button></GlassTooltip>
+      <span className="rail-divider"/>
+      {NAV_TOOLS.map(tool => <GlassTooltip key={tool.id} label={tool.label}>
         <button className="rail-tool" aria-label={tool.label} onClick={() => onOpenTool(tool)}><tool.icon size={17}/></button>
       </GlassTooltip>)}
       <span className="rail-divider"/>
-      {conversations.slice(0, 6).map(item => <GlassTooltip key={item.id} label={item.title}>
-        <button className={`rail-history ${item.id === activeId ? 'active' : ''}`} aria-label={`Open ${item.title}`} onClick={() => onSelect(item.id)}>
+      {conversations.slice(0, 5).map(item => <GlassTooltip key={item.id} label={item.title}>
+        <button className={`rail-history ${item.id === activeId ? 'active' : ''}`} onClick={() => onSelect(item.id)}>
           {item.pinned ? <Pin size={13}/> : (item.title || 'N')[0].toUpperCase()}
         </button>
       </GlassTooltip>)}
-    </div> : <>
-      <div className="sidebar-tools" aria-label="Workspace tools">
-        {SIDEBAR_TOOLS.map(tool => <button key={tool.id} className="sidebar-tool" onClick={() => onOpenTool(tool)}>
-          <tool.icon size={16} aria-hidden="true"/><span>{tool.label}</span>
-        </button>)}
+    </aside>
+  }
+
+  return <aside className="customer-sidebar sidebar-expanded" style={{width}} aria-label="Conversation workspace">
+    {/* Brand header */}
+    <div className="sidebar-brand">
+      <div className="brand-logo-mark"><Sparkles size={15}/></div>
+      <div className="brand-text">
+        <span className="brand-name">Sahayak</span>
+        <span className="brand-sub">Medicine Assistant</span>
       </div>
-      <label className="sidebar-search"><Search size={16}/><input aria-label="Search conversations" value={search} onChange={event => setSearch(event.target.value)} placeholder="Search conversations"/></label>
-      <div className="sidebar-scroll">
-        {!groups.length && <p className="sidebar-empty">{search ? 'No conversations match.' : 'No conversations yet. Start one above.'}</p>}
-        {groups.map(group => <div className="history-group" key={group.label}>
-          <h3>{group.label}</h3>
-          {group.items.map(item => <div className={`history-item ${item.id === activeId ? 'active' : ''} ${item.pinned ? 'pinned' : ''}`} key={item.id}>
-            {editing === item.id ? <form className="rename-form" onSubmit={event => {event.preventDefault();onRename(item.id, draft);setEditing(null)}}>
-              <input autoFocus value={draft} onChange={event => setDraft(event.target.value)} aria-label="Conversation title"/>
-              <button type="submit" aria-label="Save title"><Check size={14}/></button>
-            </form> : <button className="history-open" onClick={() => onSelect(item.id)}>
-              <span className="history-title">{item.pinned && <Pin size={12} aria-hidden="true"/>}{item.title}</span>
-              <small>{formatTime(item.updatedAt)} · {item.messages?.length || 0} messages</small>
-              <span className="history-preview">{conversationPreview(item)}</span>
-            </button>}
-            <div className="history-actions">
-              <button aria-label={item.pinned ? 'Unpin conversation' : 'Pin conversation'} title={item.pinned ? 'Unpin' : 'Pin'} onClick={() => onPin(item.id)}><Pin size={14}/></button>
-              <button aria-label="Rename conversation" title="Rename" onClick={() => {setEditing(item.id);setDraft(item.title)}}><Pencil size={14}/></button>
-              <button aria-label="Delete conversation" title="Delete" onClick={() => onDelete(item.id)}><Trash2 size={14}/></button>
-            </div>
-          </div>)}
+      <button className="sidebar-collapse-btn ml-auto" onClick={onToggle} title="Collapse sidebar" aria-label="Collapse sidebar">
+        <ChevronDown size={16} style={{transform: 'rotate(90deg)'}}/>
+      </button>
+    </div>
+
+    {/* New conversation */}
+    <div className="sidebar-new-wrap">
+      <button className="sidebar-new-btn" onClick={onNew}><Plus size={16}/> New conversation</button>
+    </div>
+
+    {/* Primary nav */}
+    <nav className="sidebar-nav" aria-label="Navigation">
+      {NAV_TOOLS.map(tool => <button key={tool.id} className="sidebar-nav-item" onClick={() => onOpenTool(tool)}>
+        <tool.icon size={17} aria-hidden="true"/><span>{tool.label}</span>
+      </button>)}
+    </nav>
+
+    <div className="sidebar-divider"/>
+
+    {/* Recent conversations label */}
+    <div className="sidebar-section-label">Recent conversations</div>
+
+    {/* Search */}
+    <label className="sidebar-search"><Search size={14}/><input aria-label="Search conversations" value={search} onChange={e => setSearch(e.target.value)} placeholder="Search…"/></label>
+
+    {/* Conversation list */}
+    <div className="sidebar-scroll">
+      {!groups.length && <p className="sidebar-empty">{search ? 'No matches.' : 'No conversations yet.'}</p>}
+      {groups.map(group => <div className="history-group" key={group.label}>
+        {group.items.map(item => <div className={`history-item ${item.id === activeId ? 'active' : ''}`} key={item.id}>
+          {editing === item.id
+            ? <form className="rename-form" onSubmit={e => {e.preventDefault();onRename(item.id, draft);setEditing(null)}}>
+                <input autoFocus value={draft} onChange={e => setDraft(e.target.value)} aria-label="Conversation title"/>
+                <button type="submit" aria-label="Save"><Check size={14}/></button>
+              </form>
+            : <button className="history-open" onClick={() => onSelect(item.id)}>
+                <span className="history-title">{item.pinned && <Pin size={11}/>}{item.title || 'New conversation'}</span>
+                <time className="history-time">{formatTime(item.updatedAt)}</time>
+              </button>}
+          <div className="history-actions">
+            <button title={item.pinned ? 'Unpin' : 'Pin'} onClick={() => onPin(item.id)}><Pin size={13}/></button>
+            <button title="Rename" onClick={() => {setEditing(item.id);setDraft(item.title)}}><Pencil size={13}/></button>
+            <button title="Delete" onClick={() => onDelete(item.id)}><Trash2 size={13}/></button>
+          </div>
         </div>)}
+      </div>)}
+    </div>
+
+    {/* Bottom user row */}
+    <div className="sidebar-user-row">
+      <div className="sidebar-user-avatar">{(session?.name || 'C')[0]}</div>
+      <div className="sidebar-user-info">
+        <span className="sidebar-user-name">{session?.name || 'Customer'}</span>
+        <span className="sidebar-user-status"><i className="online-dot"/>Online</span>
       </div>
-      <div className="sidebar-foot"><ShieldCheck size={14}/><span>Conversations stay on this device.</span></div>
-    </>}
+      <button className="sidebar-user-more" title="Profile options"><ChevronDown size={15}/></button>
+    </div>
   </aside>
 }
 
@@ -102,7 +142,14 @@ const STARTERS = [
   {title: 'Order usual meds', prompt: 'Compare pharmacy prices for my regular medicines', hint: 'Search nearby Nagpur stores'},
 ]
 
-function Transcript({messages, interim, autoScroll, streaming, onAutoScrollChange, onJump, onQuickPrompt, onReplay, onStopReading, onRetry, onOpenContext}) {
+const QUICK_CHIPS = [
+  {icon: '🔍', label: 'Search medicine', prompt: 'Search for a medicine for me'},
+  {icon: '🔗', label: 'Check stock & price', prompt: 'Check stock and compare prices at nearby pharmacies'},
+  {icon: '📅', label: 'Set reminder', panel: {type: 'ReminderPanel', title: 'Medicine reminders'}},
+  {icon: '📄', label: 'Upload prescription', panel: {type: 'PrescriptionViewer', title: 'Prescriptions'}},
+]
+
+function Transcript({messages, interim, autoScroll, streaming, onAutoScrollChange, onJump, onQuickPrompt, onReplay, onStopReading, onRetry, onOpenContext, onQuickChip}) {
   const scrollRef = useRef(null)
   const endRef = useRef(null)
   const [copied, setCopied] = useState('')
@@ -131,9 +178,13 @@ function Transcript({messages, interim, autoScroll, streaming, onAutoScrollChang
       if (nearBottom !== autoScroll) onAutoScrollChange(nearBottom)
     }} aria-live="polite" aria-label="Conversation messages">
       {!messages.length && <div className="chat-welcome">
-        <div className="welcome-badge"><Sparkles size={20}/></div>
-        <h1>How can I help with your medicines today?</h1>
-        <p>Ask about medicines, compare nearby prices, check your medicine box, or speak naturally in 11 Indian languages.</p>
+        {/* Decorative wave blob top-right */}
+        <div className="welcome-wave" aria-hidden="true"/>
+        <div className="welcome-orb">
+          <span className="welcome-orb-inner"><Plus size={28}/></span>
+        </div>
+        <h1>Sahayak Assistant</h1>
+        <p>Your personal medicine assistant — search medicines, check stock &amp; prices, get reminders, and more.</p>
         <div className="welcome-grid">
           {STARTERS.map(item => <button className="welcome-card" key={item.title} onClick={() => onQuickPrompt?.(item.prompt)}>
             <strong>{item.title}</strong>
@@ -176,7 +227,7 @@ function Transcript({messages, interim, autoScroll, streaming, onAutoScrollChang
   </div>
 }
 
-function Composer({value, onChange, onSubmit, onStop, busy, voiceActive, muted, onMic, attachments, onAttach, onRemoveAttachment}) {
+function Composer({value, onChange, onSubmit, onStop, busy, voiceActive, muted, onMic, attachments, onAttach, onRemoveAttachment, onQuickChip}) {
   const textarea = useRef(null)
   useEffect(() => {
     const element = textarea.current
@@ -186,6 +237,13 @@ function Composer({value, onChange, onSubmit, onStop, busy, voiceActive, muted, 
   }, [value])
 
   return <div className="composer-dock">
+    {/* Quick action chips */}
+    <div className="quick-chips" role="toolbar" aria-label="Quick actions">
+      {QUICK_CHIPS.map(chip => <button key={chip.label} className="quick-chip" type="button"
+        onClick={() => chip.prompt ? onQuickChip?.(chip.prompt) : onQuickChip?.(chip.panel)}>
+        <span>{chip.icon}</span>{chip.label}
+      </button>)}
+    </div>
     <GlassComposer onSubmit={event => {event.preventDefault();onSubmit(value)}}>
       {attachments.length > 0 && <div className="attachment-strip">
         {attachments.map(item => <div className={`attachment-chip ${item.type?.startsWith('image/') ? 'image' : ''}`} key={item.id}>
@@ -224,7 +282,6 @@ function Composer({value, onChange, onSubmit, onStop, busy, voiceActive, muted, 
             : <button type="submit" className="composer-send" disabled={!value.trim() && !attachments.length} title="Send message" aria-label="Send message"><ArrowUp size={17}/></button>}
         </div>
       </div>
-      <small className="composer-hint">Enter to send · Shift + Enter for a new line · Press the mic for voice</small>
     </GlassComposer>
   </div>
 }
@@ -694,7 +751,6 @@ export function CustomerApp({conversationId}) {
   return <div className="customer-app" style={{'--sidebar-w': `${sidebarWidth}px`, '--panel-w': `${panelSize}px`}}>
     <GlassHeader className="app-topbar">
       <div className="topbar-left">
-        <Link to="/" className="back-button" title="Back to home" aria-label="Back to home"><ArrowLeft size={19}/></Link>
         <IconButton icon={Menu} label="Toggle conversation history" className="mobile-only" onClick={() => setMobileSidebar(true)}/>
         <GlassTooltip label={collapsed ? 'Expand history' : 'Collapse history'} className="desktop-only">
           <IconButton icon={Menu} label={collapsed ? 'Expand history' : 'Collapse history'} onClick={() => {const next = !collapsed;setPrefs({customerSidebarCollapsed: next});setLocalPrefs(getPrefs())}}/>
@@ -705,13 +761,20 @@ export function CustomerApp({conversationId}) {
         </div>
       </div>
       <div className="topbar-right">
-        <span className={`connection-pill ${realtimeStatus}`} title={`Realtime transport: ${realtimeStatus}`}><i/>{realtimeStatus === 'online' ? 'Live' : realtimeStatus === 'connecting' ? 'Connecting' : 'Offline'}</span>
-        <LanguageSelect compact value={prefs.language || getPrefs().language} onChange={value => {setPrefs({language: value});setLocalPrefs(getPrefs())}}/>
+        <span className={`connection-pill ${realtimeStatus}`} title={`Realtime: ${realtimeStatus}`}>
+          <i/>{realtimeStatus === 'online' ? 'Live' : realtimeStatus === 'connecting' ? 'Connecting' : 'Offline'}
+        </span>
+        {/* Voice call button in topbar */}
+        <button className={`topbar-voice-btn ${started ? 'active' : ''}`} onClick={() => started ? voice.toggleMute() : startVoice()}
+          title={started ? 'Voice session active' : 'Start voice call'}>
+          {started && voice.phase === 'muted' ? <MicOff size={15}/> : <Mic size={15}/>}
+          <span>Voice</span>
+        </button>
         <GlassTooltip label={prefs.theme === 'dark' ? 'Light appearance' : 'Dark appearance'}>
           <IconButton icon={prefs.theme === 'dark' ? Sun : Moon} label="Toggle appearance" onClick={toggleTheme}/>
         </GlassTooltip>
         <div className="popover-wrap" ref={notificationsPopover.ref}>
-          <IconButton icon={Bell} label="Notifications" onClick={() => notificationsPopover.setOpen(value => !value)}/>
+          <IconButton icon={Bell} label="Notifications" onClick={() => notificationsPopover.setOpen(v => !v)}/>
           {notifications.length > 0 && <span className="notification-count">{notifications.length}</span>}
           {notificationsPopover.open && <GlassPopover className="notifications-menu">
             <h3>Notifications</h3>
@@ -720,7 +783,7 @@ export function CustomerApp({conversationId}) {
           </GlassPopover>}
         </div>
         <div className="popover-wrap" ref={profile.ref}>
-          <button className="avatar-button" aria-label="Profile menu" onClick={() => profile.setOpen(value => !value)}>{(session?.name || 'C')[0]}</button>
+          <button className="avatar-button" aria-label="Profile menu" onClick={() => profile.setOpen(v => !v)}>{(session?.name || 'C')[0]}</button>
           {profile.open && <ProfileMenu session={session} onClose={() => profile.setOpen(false)}/>}
         </div>
       </div>
@@ -728,15 +791,15 @@ export function CustomerApp({conversationId}) {
 
     <div className="customer-layout">
       <div className="desktop-sidebar">
-        <Sidebar conversations={conversations} activeId={activeId} collapsed={collapsed} width={sidebarWidth}
+        <Sidebar conversations={conversations} session={session} activeId={activeId} collapsed={collapsed} width={sidebarWidth}
           onToggle={() => {const next = !collapsed;setPrefs({customerSidebarCollapsed: next});setLocalPrefs(getPrefs())}}
           onSelect={selectConversation} onNew={newConversation} onRename={(id, title) => patchConversation(id, {title})}
           onDelete={setDeleteId} onPin={id => patchConversation(id, {pinned: !getConversation(id)?.pinned})} onOpenTool={openTool}/>
         {!collapsed && <div className="sidebar-resizer" role="separator" aria-label="Resize conversation sidebar" onPointerDown={event => {
           const startX = event.clientX
           const startWidth = sidebarWidth
-          const move = moveEvent => setSidebarWidth(Math.min(380, Math.max(230, startWidth + moveEvent.clientX - startX)))
-          const up = () => {document.removeEventListener('pointermove', move);document.removeEventListener('pointerup', up);localStorage.setItem('sahayak:sidebar-width', String(Math.min(380, Math.max(230, sidebarWidth))))}
+          const move = e => setSidebarWidth(Math.min(380, Math.max(230, startWidth + e.clientX - startX)))
+          const up = () => {document.removeEventListener('pointermove', move);document.removeEventListener('pointerup', up);localStorage.setItem('sahayak:sidebar-width', String(sidebarWidth))}
           document.addEventListener('pointermove', move)
           document.addEventListener('pointerup', up)
         }}/>}
@@ -744,7 +807,7 @@ export function CustomerApp({conversationId}) {
       {mobileSidebar && <div className="overlay" onClick={() => setMobileSidebar(false)}>
         <GlassDrawer side="left" className="drawer-left" onClick={event => event.stopPropagation()}>
           <IconButton icon={X} label="Close history" className="drawer-close" onClick={() => setMobileSidebar(false)}/>
-          <Sidebar conversations={conversations} activeId={activeId} collapsed={false} width={300}
+          <Sidebar conversations={conversations} session={session} activeId={activeId} collapsed={false} width={300}
             onToggle={() => setMobileSidebar(false)} onSelect={selectConversation} onNew={newConversation}
             onRename={(id, title) => patchConversation(id, {title})} onDelete={setDeleteId}
             onPin={id => patchConversation(id, {pinned: !getConversation(id)?.pinned})} onOpenTool={tool => {openTool(tool);setMobileSidebar(false)}}/>
@@ -762,7 +825,7 @@ export function CustomerApp({conversationId}) {
           </div>
           <div className="voice-strip-actions">
             {started ? <>
-              <button className="dock-button" onClick={() => setVoiceImmersive(value => !value)} title={voiceImmersive ? 'Minimize voice view' : 'Open immersive voice view'}>
+              <button className="dock-button" onClick={() => setVoiceImmersive(v => !v)} title={voiceImmersive ? 'Minimize voice view' : 'Open immersive voice view'}>
                 {voiceImmersive ? <Minimize2 size={15}/> : <Maximize2 size={15}/>}<span>{voiceImmersive ? 'Minimize' : 'Immersive'}</span>
               </button>
               <label className="dock-control" title="Speaker volume">
@@ -794,6 +857,10 @@ export function CustomerApp({conversationId}) {
           onAutoScrollChange={setAutoScroll}
           onJump={() => setAutoScroll(true)}
           onQuickPrompt={prompt => { if (!busy) submitTextTurn(prompt, []) }}
+          onQuickChip={chip => {
+            if (typeof chip === 'string') { if (!busy) submitTextTurn(chip, []) }
+            else setPanelResult(chip)
+          }}
           onReplay={msg => {
             const cached = audioCacheRef.current.get(msg.text)
             voice.speakResponse({readback_text: msg.text, audio_base64: cached?.audioBase64, language: cached?.language || msg.language || prefs.language})
@@ -815,6 +882,10 @@ export function CustomerApp({conversationId}) {
           attachments={attachments}
           onAttach={onAttachFiles}
           onRemoveAttachment={removeAttachment}
+          onQuickChip={chip => {
+            if (typeof chip === 'string') { if (!busy) submitTextTurn(chip, []) }
+            else setPanelResult(chip)
+          }}
         />
       </main>
 

@@ -1371,3 +1371,5 @@ html[data-motion="reduced"] *, html[data-motion="reduced"] *::before, html[data-
   .immersive-controls { gap: .35rem; }
   .immersive-card { padding: 1rem; gap: .85rem; border-radius: 22px; }
 }
+
+@import './customer/sidebar-extra.css';
