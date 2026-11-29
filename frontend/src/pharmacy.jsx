@@ -1,8 +1,9 @@
+import {Operations} from './workspaces'
 import React, {useEffect, useRef, useState} from 'react'
 import {ArrowRight, Box, ClipboardList, LayoutDashboard, PackageCheck, RefreshCw, Search, ShieldCheck, Sparkles, Store, Truck} from 'lucide-react'
 import {api, money, statusLabel} from './api'
 
-const views = [[LayoutDashboard,'Overview'],[ClipboardList,'Orders'],[ShieldCheck,'Prescriptions'],[Box,'Catalog'],[Sparkles,'Price comparison']]
+const views = [[LayoutDashboard,'Overview'],[ClipboardList,'Orders'],[ShieldCheck,'Prescriptions'],[Box,'Catalog'],[Sparkles,'Price comparison'],[Box,'Stock'],[ClipboardList,'Procurement'],[PackageCheck,'Payments'],[Store,'Locations'],[ShieldCheck,'Policies']]
 const labels = {PLACED:'Start review',UNDER_REVIEW:'Accept order',APPROVED:'Accept order',ACCEPTED:'Dispatch order',OUT_FOR_DELIVERY:'Mark delivered'}
 const actions = {PLACED:'review',UNDER_REVIEW:'accept',APPROVED:'accept',ACCEPTED:'dispatch',OUT_FOR_DELIVERY:'deliver'}
 
@@ -12,6 +13,8 @@ export function Pharmacy({Brand}) {
   const [orders,setOrders] = useState([])
   const [elders,setElders] = useState([])
   const [catalog,setCatalog] = useState([])
+  const [queueSearch,setQueueSearch] = useState('')
+  const [focusId,setFocusId] = useState(null)
   const [view,setView] = useState('Overview')
   const [query,setQuery] = useState('')
   const [filter,setFilter] = useState('')
@@ -32,7 +35,7 @@ export function Pharmacy({Brand}) {
     Promise.all([api('/users/pharmacies'),api('/users/elders')]).then(([stores,customers]) => {
       if (!active) return
       setPharmacies(stores)
-      setPharmacyId(String(stores[0]?.id ?? ''))
+      setPharmacyId(String(stores.find(p=>String(p.id)===sessionStorage.getItem('profile-PHARMACY'))?.id ?? stores[0]?.id ?? ''))
       setElders(customers)
     }).catch(err => {if (active) setError(err.message)})
     return () => {active = false;quoteRequest.current++}
@@ -65,7 +68,8 @@ export function Pharmacy({Brand}) {
   },[query,view])
 
   const placed = orders.filter(o => o.status !== 'DRAFT')
-  const visible = placed.filter(o => (view !== 'Prescriptions' || o.requires_prescription) && (!filter || o.status === filter))
+  const visible = placed.filter(o => [o.order_number,elders.find(e=>e.id===o.elder_id)?.name,...o.items.map(i=>i.medicine_name)].join(' ').toLowerCase().includes(queueSearch.toLowerCase()) && (view !== 'Prescriptions' || o.requires_prescription) && (!filter || o.status === filter))
+  const focus = visible.find(o=>o.id===focusId) || visible[0]
   const stats = [[ClipboardList,'New orders',placed.filter(o => o.status === 'PLACED').length],[ShieldCheck,'Prescription review',placed.filter(o => o.requires_prescription && !o.prescription_verified && ['PLACED','UNDER_REVIEW','APPROVED'].includes(o.status)).length],[PackageCheck,'Ready to dispatch',placed.filter(o => o.status === 'ACCEPTED').length],[Truck,'Out for delivery',placed.filter(o => o.status === 'OUT_FOR_DELIVERY').length]]
 
   function navigate(name) {
@@ -130,12 +134,16 @@ export function Pharmacy({Brand}) {
         <div className="section-head"><div><p className="eyebrow">PHARMACY DESK</p><h1>{view === 'Overview' ? 'Pharmacy overview' : view}</h1><p>{pharmacy ? pharmacy.name + ' · ' + pharmacy.city : 'Manage orders and browse the medicine catalog.'}</p></div>
         {['Overview','Orders','Prescriptions'].includes(view) && <button className="button quiet" disabled={!pharmacyId || busy} onClick={refresh}><RefreshCw size={17}/> Refresh</button>}</div>
         {error && <p className="error" role="alert">{error}</p>}
+        {['Overview','Orders','Prescriptions'].includes(view) && <label className="search queue-search"><Search size={18}/><input aria-label="Search queue" value={queueSearch} onChange={e=>setQueueSearch(e.target.value)} placeholder="Search orders, medicines or patients"/></label>}
         {view === 'Overview' && <div className="metrics">{stats.map(([Icon,label,count],index) => <article className={'metric tone-' + index} key={label}><span className="tile-icon"><Icon size={21}/></span><strong>{count}</strong><span>{label}</span></article>)}</div>}
+        {view === 'Overview' && focus && <div className="review-grid"><section className="panel desk-panel"><h2>Order queue</h2>{visible.slice(0,7).map(o=><button key={o.id} className={'queue-ticket '+(focus.id===o.id?'chosen':'')} onClick={()=>setFocusId(o.id)}><strong>{o.order_number}</strong><small>{elders.find(e=>e.id===o.elder_id)?.name}</small><span>{statusLabel(o.status)} · {money.format(o.total_amount_inr)}</span></button>)}</section>
+        <section className="panel desk-panel"><small>ORDER DETAILS</small><h2>{focus.order_number}</h2><p>{elders.find(e=>e.id===focus.elder_id)?.name}</p>{focus.items.map(i=><div className="data-row" key={i.id}><b>{i.medicine_name}</b><span>× {i.quantity}</span></div>)}<div className="data-row"><span>Total</span><b>{money.format(focus.total_amount_inr)}</b></div><button className="button dark" onClick={()=>openOrder(focus)}>Review order</button></section>
+        <section className="panel desk-panel"><small>DISPENSING CHECKS</small><h2>Pharmacist review</h2><p>{focus.requires_prescription ? (focus.prescription_verified?'Prescription marked verified':'Prescription verification required'):'No prescription flag on this order'}</p><hr/><p>{focus.has_pending_changes?'Customer approval pending':'No pending substitutions'}</p><hr/><p>{pharmacy?.license_number}</p></section></div>}
         {['Overview','Orders','Prescriptions'].includes(view) ? <section className="panel desk-panel"><div className="section-head"><h2>{view === 'Overview' ? 'Recent orders' : view === 'Prescriptions' ? 'Orders requiring a prescription' : 'All orders'}</h2>{view === 'Overview' ? <button className="button quiet" onClick={() => navigate('Orders')}>All orders <ArrowRight size={16}/></button> : <select aria-label="Filter by status" value={filter} onChange={event => setFilter(event.target.value)}><option value="">All statuses</option>{[...new Set(placed.map(o => o.status))].map(s => <option value={s} key={s}>{statusLabel(s)}</option>)}</select>}</div>
           {busy && <p role="status">Loading orders…</p>}
           {!busy && !visible.length && <p className="empty">No matching orders.</p>}
           {!!visible.length && <div className="table-scroll"><table><thead><tr><th>Order</th><th>Customer</th><th>Medicines</th><th>Total</th><th>Status</th></tr></thead><tbody>{(view === 'Overview' ? visible.slice(0,6) : visible).map(o => <tr key={o.id}><td><button className="table-link" onClick={() => openOrder(o)}>{o.order_number}</button></td><td>{elders.find(e => e.id === o.elder_id)?.name || 'Customer ' + o.elder_id}</td><td>{o.items.map(i => i.medicine_name).join(', ')}</td><td>{money.format(o.total_amount_inr)}</td><td><span className="status">{statusLabel(o.status)}</span></td></tr>)}</tbody></table></div>}
-        </section> : <section className="panel desk-panel">
+        </section> : !['Catalog','Price comparison'].includes(view) ? (pharmacy && <Operations key={view+pharmacy.id} view={view} pharmacy={pharmacy} orders={orders}/>) : <section className="panel desk-panel">
           <label className="search"><Search size={18}/><input aria-label="Search medicines" placeholder="Search by medicine or generic name…" value={query} onChange={event => {quoteRequest.current++;setQuotes(null);setQuery(event.target.value)}}/></label>
           {catalogError && <p className="error" role="alert">{catalogError}</p>}{catalogBusy && <p role="status">Loading medicines…</p>}
           {quotes && <div className="quotes"><h2>Pharmacy quotes</h2>{quotes.length ? quotes.map(q => <div className="sheet-row" key={q.pharmacy_id}><span>{q.pharmacy_name}</span><strong>{money.format(q.total_inr)}</strong></div>) : <p>No quotes available.</p>}</div>}

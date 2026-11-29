@@ -796,6 +796,23 @@ def accept_order(db: Session, order_id: int, payload: OrderAcceptIn) -> Order:
 def dispatch_order(db: Session, order_id: int, payload: OrderActionActorIn) -> Order:
     """Pharmacist dispatches accepted order (ACCEPTED -> OUT_FOR_DELIVERY)."""
     order = _load_order_with_relations(db, order_id)
+    from sqlalchemy import update
+    from app.modules.workspace.model import Stock
+    from app.modules.catalog.model import PharmacyMedicinePrice
+
+    if order.status != OrderStatus.ACCEPTED:
+        raise HTTPException(409, "Only accepted orders can be dispatched.")
+    for item in order.items:
+        level = db.scalar(select(Stock).where(Stock.pharmacy_id == order.pharmacy_id, Stock.code == item.medicine_code))
+        if level is None:
+            raise HTTPException(409, "Stock must be recorded before dispatch.")
+        taken = db.execute(update(Stock).where(Stock.id == level.id, Stock.packs >= item.quantity)
+            .values(packs=Stock.packs - item.quantity))
+        if not taken.rowcount:
+            raise HTTPException(409, f"Insufficient stock for {item.medicine_name}.")
+        if level.packs == 0:
+            db.execute(update(PharmacyMedicinePrice).where(PharmacyMedicinePrice.pharmacy_id == order.pharmacy_id,
+                PharmacyMedicinePrice.medicine_code == item.medicine_code).values(in_stock=False))
     if not order.delivery_captain:
         order.delivery_captain = "Captain Rajesh"
     if not order.eta_minutes:

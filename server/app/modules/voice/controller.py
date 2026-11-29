@@ -21,6 +21,96 @@ from app.modules.users import controller as users_controller
 from app.modules.voice.model import VoiceCallSession, VoiceTurnLog
 from app.modules.voice.schema import BlockedMedicineNotice, VoiceTurnOut
 from app.modules.voice.tracking import current_position
+from app.modules.workspace.model import PendingBoxChange
+from app.modules.workspace.schema import MedicineChange
+from app.modules.workspace.controller import change_medicine
+
+TRANSLATED_LOCALES = {"bn-IN", "gu-IN", "kn-IN", "ml-IN", "pa-IN", "te-IN", "od-IN"}
+
+
+async def translate_turn(text, source, target, key):
+    if not key:
+        raise HTTPException(503, "Configure the server Sarvam API key for this language.")
+    async with httpx.AsyncClient(timeout=15) as client:
+        response = await client.post(f"{settings.SARVAM_BASE_URL.rstrip('/')}/translate",
+            headers={"api-subscription-key": key}, json={"input": text[:2000], "source_language_code": source,
+            "target_language_code": target, "model": "sarvam-translate:v1"})
+    if not response.is_success:
+        raise HTTPException(502, "Speech translation is temporarily unavailable.")
+    return response.json()["translated_text"]
+
+
+def workspace_turn(db, session, elder, text, language):
+    from sqlalchemy import delete
+    normalized = text.strip().lower().strip(".!?।")
+    def reply(message, intent, **fields):
+        return {"intent": intent, "tool_used": intent.lower(), "call_state": session.call_state,
+                "ui_action": None, "hang_up": False, "order": None, "default_reply": message, **fields}
+    pending = db.get(PendingBoxChange, session.session_id)
+    if pending and _confirms_purchase(normalized):
+        body = MedicineChange(code=pending.code, action=pending.action, quantity=pending.quantity, approved=True)
+        claimed = db.execute(delete(PendingBoxChange).where(PendingBoxChange.session_id == session.session_id))
+        if not claimed.rowcount:
+            raise HTTPException(409, "Already processed.")
+        change_medicine(db, elder.id, body)
+        return reply("Your medicine box has been updated.", "BOX_UPDATED", ui_action="HIGHLIGHT_PILLBOX")
+    if pending:
+        db.delete(pending)
+        db.flush()
+        if _is_negative(normalized):
+            return reply("Cancelled. Your medicine box is unchanged.", "CANCELLED")
+    if re.search(r"\b(my bills?|my receipts?|billing history)\b", normalized):
+        from app.modules.workspace.model import Receipt
+        receipts = list(db.scalars(select(Receipt).join(Order).where(Order.elder_id == elder.id)))
+        return reply(f"You have {len(receipts)} recorded payments totalling {sum(r.amount for r in receipts):g} rupees.", "BILLING")
+    if re.search(r"\b(my routine|my reminders|daily schedule)\b", normalized):
+        from app.modules.workspace.model import Routine
+        rows = list(db.scalars(select(Routine).where(Routine.elder_id == elder.id).order_by(Routine.at)))
+        names = {m.medicine_code: m.medicine_name for m in elder.usual_medicines}
+        return reply(", ".join(f"{names.get(r.code, r.code)} at {r.at}" for r in rows) or "You have no scheduled reminders.", "ROUTINE")
+    if normalized.startswith(("remind me", "set a reminder")):
+        from app.modules.workspace.model import Routine
+        matches = catalog_controller.match_medicines_in_text(db, text)
+        time = re.search(r"\b([01]?\d|2[0-3]):([0-5]\d)\s*(am|pm)?\b", normalized)
+        if len(matches) != 1 or not time:
+            return reply("Say the medicine name and time, for example, remind me about Telma 40 at 8:00 PM.", "CLARIFY")
+        med = matches[0]
+        if not any(m.medicine_code == med.code for m in elder.usual_medicines):
+            return reply("First add this medicine to your box.", "CLARIFY")
+        hour = int(time[1])
+        if time[3]:
+            if not 1 <= hour <= 12:
+                return reply("Please repeat the time.", "CLARIFY")
+            hour = hour % 12 + (12 if time[3] == "pm" else 0)
+        at = f"{hour:02d}:{time[2]}"
+        existing = db.scalar(select(Routine).where(Routine.elder_id == elder.id, Routine.code == med.code, Routine.at == at))
+        if not existing:
+            db.add(Routine(elder_id=elder.id, code=med.code, at=at, quantity=1))
+        return reply(f"Daily reminder set for {med.name} at {at}. Keep the care page open for reminders.", "REMINDER_SET")
+    action = None
+    if re.search(r"^(i (have )?(taken|took)|mark .+ taken)", normalized):
+        action = "Taken"
+    elif normalized.startswith("remove ") and "box" in normalized:
+        action = "Remove"
+    elif normalized.startswith("add ") and "box" in normalized:
+        action = "Add"
+    price_query = re.search(r"\b(price|available|availability|cheapest|nearby)\b|कीमत|किंमत|விலை", normalized)
+    if not action and not price_query:
+        return None
+    meds = catalog_controller.match_medicines_in_text(db, text)
+    if len(meds) != 1:
+        return reply("Please say one exact medicine name from the catalog.", "CLARIFY")
+    med = meds[0]
+    if price_query and not action:
+        quotes = catalog_controller.compare_pharmacy_prices(db, [(med.code, 1)])
+        return reply(f"{med.name} is available at {len(quotes.quotes)} nearby pharmacies. Lowest price {quotes.min_price_inr:g} rupees at {quotes.lowest_pharmacy_name}.", "PRICE_SEARCH", comparison=quotes, ui_action="SHOW_COMPARISON")
+    units = re.search(r"(\d+)\s*(tablets?|pills?|units?)\b", normalized)
+    quantity = int(units[1]) if units else 1
+    if not 1 <= quantity <= 999:
+        return reply("Please say a quantity from one to 999.", "CLARIFY")
+    db.add(PendingBoxChange(session_id=session.session_id, code=med.code, action=action, quantity=quantity))
+    return reply(f"{action}: {med.name}" + (f", {quantity} units" if action != "Remove" else "") +
+                 ". Say yes to approve or no to cancel.", "REQUEST_APPROVAL")
 
 SIMULATION_STATUS = "Sarvam API key not set — Browser Voice & Simulation Mode"
 LIVE_STATUS = "Sarvam AI Live Mode (saaras:v4 + bulbul:v4-flash)"
@@ -176,6 +266,9 @@ AGENT_TOOLS: list[dict[str, Any]] = [
 def normalize_language(language: str | None) -> str:
     """Normalize language string into mr-IN, hi-IN, or en-IN."""
     raw = (language or "mr-IN").strip().lower()
+    for locale in TRANSLATED_LOCALES:
+        if raw == locale.lower():
+            return locale
     if raw.startswith("ta") or "tamil" in raw:
         return "ta-IN"
     if raw.startswith("mr") or "marathi" in raw:
@@ -1704,11 +1797,15 @@ async def handle_voice_turn(
     # Active 5-Step Agentic Call when session_id is provided
     if session_id:
         session = _get_or_create_call_session(db, session_id=session_id, elder_id=elder.id)
-        result: dict[str, Any] | None = None
-
+        spoken_language = lang
+        original = resolved_transcript
+        if lang in TRANSLATED_LOCALES:
+            resolved_transcript = await translate_turn(original, lang, "en-IN", api_key)
+            lang = "en-IN"
+        result = workspace_turn(db, session, elder, resolved_transcript, lang)
         intent = _detect_intent(resolved_transcript)
         deterministic = intent in {"PILLBOX_CHECK", "TRACK_DELIVERY"} or session.call_state == STATE_4_LOCATION
-        if openrouter_key and not deterministic:
+        if result is None and openrouter_key and not deterministic:
             result = await _run_openrouter_agent(
                 db,
                 api_key=openrouter_key,
@@ -1731,6 +1828,8 @@ async def handle_voice_turn(
                 language=lang,
             )
 
+        if result.get("ui_action") == "SHOW_DRAFT" and result.get("order") and not result.get("comparison"):
+            result["comparison"] = _compare_order_across_pharmacies(db, result["order"])
         readback_text = str(result["default_reply"])
         if lang == "ta-IN":
             intent = result["intent"]
@@ -1747,6 +1846,10 @@ async def handle_voice_turn(
                 readback_text = f"{names} சேர்க்கப்பட்டது. தொடருங்கள் என்று சொல்லுங்கள்."
             elif intent == "UNRECOGNIZED":
                 readback_text = "மருந்தின் பெயரை அல்லது எத்தனை மாத்திரை உள்ளது என்று சொல்லுங்கள்."
+        if spoken_language in TRANSLATED_LOCALES:
+            readback_text = await translate_turn(readback_text, "en-IN", spoken_language, api_key)
+            lang = spoken_language
+            resolved_transcript = original
         _append_history(session, "user", resolved_transcript)
         _append_history(session, "assistant", readback_text)
 

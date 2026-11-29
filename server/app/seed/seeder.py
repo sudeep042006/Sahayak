@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 
 from app.modules.catalog import controller as catalog_controller
 from app.modules.catalog.model import PharmacyMedicinePrice
+from app.modules.workspace.model import Stock
 from app.modules.users.model import Elder, FamilyMember, Pharmacy, UsualMedicine
 
 PHARMACIES_SEED = [
@@ -37,16 +38,6 @@ PHARMACIES_SEED = [
         "phone": "+91-712-2984104",
         "distance_km": 2.1,
         "multiplier": 0.90,
-    },
-    {
-        "name": "Wellness Forever",
-        "license_number": "MH-NGP-20-441029",
-        "pharmacist_name": "P. Joshi",
-        "city": "Nagpur",
-        "address": "Central Bazaar Road, Ramdaspeth, Nagpur 440010",
-        "phone": "+91-712-2439029",
-        "distance_km": 0.9,
-        "multiplier": 1.08,
     },
 ]
 
@@ -121,7 +112,10 @@ def seed_database(db: Session) -> dict[str, int]:
 
         explicit_map = EXPLICIT_PHARMACY_PRICES.get(p_data["license_number"], {})
         mult = float(p_data["multiplier"])
-        for med in synced_meds:
+        levels = set(db.scalars(select(Stock.code).where(Stock.pharmacy_id == pharmacy.id)))
+        for index, med in enumerate(synced_meds):
+            if med.code not in levels:
+                db.add(Stock(pharmacy_id=pharmacy.id, code=med.code, packs=12 + (index * 7 + pharmacy.id) % 90))
             existing_price = db.scalar(
                 select(PharmacyMedicinePrice).where(
                     PharmacyMedicinePrice.pharmacy_id == pharmacy.id,
@@ -138,14 +132,14 @@ def seed_database(db: Session) -> dict[str, int]:
                         in_stock=med.in_stock,
                     )
                 )
-            else:
-                existing_price.price_inr = float(computed_price)
+
 
     primary_pharmacy = seeded_pharmacies[0]
 
     # 3. Elder profile: Sushila Kulkarni (Age 68, Nagpur)
     elder = db.scalar(select(Elder).where(Elder.name == "Sushila Kulkarni"))
-    if elder is None:
+    new_elder = elder is None
+    if new_elder:
         elder = Elder(
             name="Sushila Kulkarni",
             age=68,
@@ -184,7 +178,7 @@ def seed_database(db: Session) -> dict[str, int]:
             select(UsualMedicine).where(UsualMedicine.elder_id == elder.id)
         ).all()
     }
-    for code, remaining, total_tabs, days_ago in USUAL_PILLBOX_SEED:
+    for code, remaining, total_tabs, days_ago in (USUAL_PILLBOX_SEED if new_elder else []):
         med = catalog_controller.get_medicine_or_404(db, code)
         if code in existing_usual:
             u = existing_usual[code]

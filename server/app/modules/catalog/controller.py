@@ -2,6 +2,7 @@
 
 import json
 import re
+from functools import lru_cache
 from typing import Any
 
 from fastapi import HTTPException, status
@@ -21,10 +22,24 @@ from app.modules.catalog.schema import (
 from app.modules.users.model import Pharmacy
 
 
+@lru_cache(maxsize=1)
 def load_schedule_config() -> dict[str, Any]:
     """Load schedules and catalog definitions from /server/data/drug_schedules.json."""
     with DRUG_SCHEDULES_PATH.open("r", encoding="utf-8") as fp:
-        return json.load(fp)
+        config = json.load(fp)
+    with DRUG_SCHEDULES_PATH.with_name("demo_products.json").open(encoding="utf-8") as fp:
+        products = json.load(fp)
+    config["schedules"]["Review required"] = {
+        "blocked": False, "requires_prescription": True, "pharmacist_verification_required": True,
+        "display_label": "Demo product · pharmacist review required",
+        "message_en": "Verify the product and local dispensing requirements before supply.",
+        "message_hi": "दवा देने से पहले फार्मासिस्ट जांच करें।", "message_mr": "औषध देण्यापूर्वी फार्मासिस्टने पडताळणी करावी.",
+    }
+    for index, (ndc, name, generic, form) in enumerate(products):
+        config["medicines"].append({"code": "NDC-" + ndc, "name": name, "generic_name": generic,
+            "category": form, "schedule": "Review required", "unit_label": "demo pack",
+            "price_inr": 32 + index * 17 % 469})
+    return config
 
 
 def get_all_schedule_policies() -> list[SchedulePolicyOut]:
@@ -278,10 +293,12 @@ def compare_pharmacy_prices(
         for code, qty in items_with_qty
     ]
     all_price_rows = list(db.scalars(select(PharmacyMedicinePrice)).all())
-    price_map = {(r.pharmacy_id, r.medicine_code): float(r.price_inr) for r in all_price_rows}
+    price_map = {(r.pharmacy_id, r.medicine_code): float(r.price_inr) for r in all_price_rows if r.in_stock}
 
     quotes: list[PharmacyQuoteOut] = []
     for pharm in pharmacies:
+        if pharm.distance_km > 5 or any((pharm.id, m.code) not in price_map for m, _ in meds_resolved):
+            continue
         line_items: list[PharmacyPriceLineOut] = []
         total = 0.0
         for med, qty in meds_resolved:
@@ -312,6 +329,8 @@ def compare_pharmacy_prices(
             )
         )
 
+    if not quotes:
+        raise HTTPException(404, "No nearby pharmacy has the full basket in stock.")
     quotes.sort(key=lambda q: (q.total_inr, q.distance_km, q.pharmacy_id))
     min_price = quotes[0].total_inr
     max_price = max(q.total_inr for q in quotes)

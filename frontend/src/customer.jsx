@@ -1,8 +1,16 @@
+import {Waves} from './site'
 import React, {useEffect, useRef, useState} from 'react'
 import {AudioLines, Clock3, History, MapPin, Mic, PhoneOff, Plus} from 'lucide-react'
 import {api, money, statusLabel} from './api'
 
 const languages = {
+  'bn-IN':['বাংলা',/bengali|bangla|বাংলা/i,'আমি বাংলায় কথা বলব।'],
+  'gu-IN':['ગુજરાતી',/gujarati|ગુજરાતી/i,'હું ગુજરાતીમાં બોલીશ.'],
+  'kn-IN':['ಕನ್ನಡ',/kannada|ಕನ್ನಡ/i,'ನಾನು ಕನ್ನಡದಲ್ಲಿ ಮಾತನಾಡುತ್ತೇನೆ.'],
+  'ml-IN':['മലയാളം',/malayalam|മലയാളം/i,'ഞാൻ മലയാളത്തിൽ സംസാരിക്കാം.'],
+  'pa-IN':['ਪੰਜਾਬੀ',/punjabi|ਪੰਜਾਬੀ/i,'ਮੈਂ ਪੰਜਾਬੀ ਵਿੱਚ ਗੱਲ ਕਰਾਂਗੀ।'],
+  'te-IN':['తెలుగు',/telugu|తెలుగు/i,'నేను తెలుగులో మాట్లాడతాను.'],
+  'od-IN':['ଓଡ଼ିଆ',/odia|oriya|ଓଡ଼ିଆ/i,'ମୁଁ ଓଡ଼ିଆରେ କହିବି।'],
   'en-IN': ['English', /english|इंग्रजी|अंग्रेजी|ஆங்கிலம்/i, 'I’ll speak in English.'],
   'hi-IN': ['हिंदी', /hindi|हिंदी|हिन्दी|இந்தி/i, 'मैं हिंदी में बात करूँगी।'],
   'mr-IN': ['मराठी', /marathi|मराठी|மராத்தி/i, 'मी मराठीत बोलेन.'],
@@ -59,7 +67,7 @@ export function Customer({Brand}) {
   useEffect(() => {
     let mounted = true
     api('/users/elders').then(data => {
-      if (mounted) {setProfiles(data);setElderId(String(data[0]?.id ?? ''))}
+      if (mounted) {setProfiles(data);setElderId(String(data.find(x=>String(x.id)===sessionStorage.getItem('profile-USER'))?.id ?? data[0]?.id ?? ''))}
     }).catch(err => {if (mounted) setError(err.message)})
     return () => {mounted = false;stop(false)}
   },[])
@@ -138,7 +146,7 @@ export function Customer({Brand}) {
       const response = await api('/voice/turn',{transcript,language:call.language,elder_id:Number(call.elderId),session_id:call.id})
       if (active.current !== call) return
       call.last = response
-      if (response.ui_action === 'SHOW_TRACKING' || response.order || response.ui_action === 'HIGHLIGHT_PILLBOX') setResult(response)
+      if (response.pharmacy_comparison || response.ui_action === 'SHOW_TRACKING' || response.order || response.ui_action === 'HIGHLIGHT_PILLBOX') setResult(response)
       speak(call,response.readback_text,response.audio_base64)
     } catch (err) {
       if (active.current !== call) return
@@ -175,6 +183,7 @@ export function Customer({Brand}) {
   function begin(entry, requestedLanguage) {
     if (!elderId || !Support) return
     stop()
+    sessionStorage.setItem('profile-USER',elderId)
     setError('')
     setResult(null)
     setEntered(true)
@@ -186,7 +195,7 @@ export function Customer({Brand}) {
   }
 
   return <div className="voice-app">
-    <header className="workspace-head voice-header"><Brand/><a className="button quiet ml-auto" href="#/pharmacy">Pharmacy desk</a></header>
+    <header className="workspace-head voice-header"><Brand/><a href="#/care" className="button quiet ml-auto">My care</a><a className="button quiet" href="#/pharmacy">Pharmacy desk</a></header>
     {!entered ? <main className="welcome-shell"><section className="welcome"><span className="welcome-icon"><AudioLines size={34}/></span>
       <h1>Welcome to Sahayak</h1><p>Pick a demo profile and your speaking language to get started.</p>
       <label className="field">Customer profile<select value={elderId} onChange={event => setElderId(event.target.value)}>{!profiles.length && <option value="">No profile loaded</option>}{profiles.map(profile => <option key={profile.id} value={profile.id}>{profile.name}</option>)}</select></label>
@@ -202,7 +211,7 @@ export function Customer({Brand}) {
       </aside>
       <section className="speaking-room">
         <div className="room-top"><button className="button quiet history-toggle" aria-expanded={showHistory} onClick={() => setShowHistory(value => !value)}><History size={17}/> History</button><span>{languages[language][0]}</span></div>
-        <div className="voice-center">
+        <div className="voice-center"><div className="room-wave"><Waves/></div>
           <div className={'sound-bubble '+phase} aria-hidden="true"><div className="bubble-ring"/><div className="bubble-ring"/><div className="bubble-ring"/><div className="bubble-core">{[0,1,2,3,4,5,6].map(index => <i key={index} style={{'--bar':index}}/>)}</div></div>
           <h1 aria-live="polite">{({idle:'Voice assistant',listening:'Listening',thinking:'One moment',speaking:'Sahayak is speaking'})[phase]}</h1>
           <p>{phase === 'idle' ? 'Start speaking to continue.' : 'Ask about your medicines, order a refill, or track your delivery.'}</p>
@@ -210,7 +219,7 @@ export function Customer({Brand}) {
           {error && <p className="error" role="alert">{error}</p>}
         </div>
         {result?.ui_action === 'SHOW_TRACKING' ? <Tracking key={result.order?.id || 'empty'} order={result.order} session={current.current?.id}/> :
-          result?.ui_action === 'HIGHLIGHT_PILLBOX' ? <section className="voice-result"><div className="result-label"><Clock3 size={18}/> Home medicine box</div><p>{result.readback_text}</p></section> :
+          result?.pharmacy_comparison && ['SHOW_COMPARISON','SHOW_DRAFT'].includes(result.ui_action) ? <section className="voice-result"><div className="result-label">Nearby pharmacy prices</div>{result.pharmacy_comparison.quotes.map(q=><div className="data-row" key={q.pharmacy_id}><strong>{q.pharmacy_name}</strong><span>{q.distance_km} km</span><b>{money.format(q.total_inr)}</b></div>)}</section> : result?.ui_action === 'HIGHLIGHT_PILLBOX' ? <section className="voice-result"><div className="result-label"><Clock3 size={18}/> Home medicine box</div><p>{result.readback_text}</p></section> :
           result?.order && <section className="voice-result"><div className="result-label">Order {result.order.order_number}</div><h2>{statusLabel(result.order.status)}</h2>
           {result.order.items.map(item => <p key={item.id}>{item.medicine_name} × {item.quantity}</p>)}<strong>{money.format(result.order.total_amount_inr)}</strong>{result.location_address && <p>{result.location_address}</p>}</section>}
       </section>

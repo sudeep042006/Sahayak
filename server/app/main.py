@@ -15,6 +15,7 @@ from app.modules.catalog.router import router as catalog_router
 from app.modules.orders.router import router as orders_router
 from app.modules.users.router import router as users_router
 from app.modules.voice.controller import LIVE_STATUS, SIMULATION_STATUS
+from app.modules.workspace.router import router as workspace_router
 from app.modules.voice.tracking import router as tracking_router
 from app.modules.voice.router import router as voice_router
 from app.seed.seeder import seed_database
@@ -43,6 +44,7 @@ def create_app() -> FastAPI:
     application.include_router(orders_router)
     application.include_router(voice_router)
     application.include_router(tracking_router)
+    application.include_router(workspace_router)
 
     @application.get("/api/health", tags=["health"])
     def health_check() -> dict[str, object]:

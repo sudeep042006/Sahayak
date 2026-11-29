@@ -70,7 +70,7 @@ def test_zero_env_boot_and_seed_data(tmp_path: Path, monkeypatch):
 
         # Seeded catalog (15 medicines), Sushila Kulkarni, Rohan Kulkarni, Shree Gajanan Medical
         meds = tc.get("/api/catalog/medicines").json()
-        assert len(meds) == 15
+        assert len(meds) == 500
 
         elders = tc.get("/api/users/elders").json()
         assert len(elders) == 1
@@ -460,13 +460,12 @@ def test_multi_pharmacy_seeding_and_five_state_call_flow(client: TestClient, mon
     """Verify 4 Nagpur pharmacies and full 5-state call flow with comparison, GPS, and Rajesh."""
     # 1. Verify 4 nearby Nagpur pharmacies are seeded
     pharmacies = client.get("/api/users/pharmacies").json()
-    assert len(pharmacies) == 4
+    assert len(pharmacies) == 3
     names = {p["name"] for p in pharmacies}
     assert {
         "Shree Gajanan Medical & General Stores",
         "Apollo Pharmacy Wardha Rd",
         "MedPlus Jamtha",
-        "Wellness Forever",
     }.issubset(names)
 
     # 2. Verify Home Pillbox counts & Pillbox/History voice queries
@@ -530,10 +529,10 @@ def test_multi_pharmacy_seeding_and_five_state_call_flow(client: TestClient, mon
     assert d23["ui_action"] == "SHOW_COMPARISON"
     comp = d23["pharmacy_comparison"]
     assert comp is not None
-    assert len(comp["quotes"]) == 4
+    assert len(comp["quotes"]) == 3
     assert comp["lowest_pharmacy_name"] == "MedPlus Jamtha"
     assert comp["min_price_inr"] == 227.0  # 198 + 29
-    assert comp["max_price_inr"] == 276.0  # 238 + 38
+    assert comp["max_price_inr"] == 269.0  # 232 + 37
     assert "MedPlus Jamtha" in d23["readback_text"]
 
     # Step 3 -> Step 4: User says "No, lock and ship to my location" -> TRIGGER_GPS
