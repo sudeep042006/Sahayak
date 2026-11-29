@@ -93,6 +93,16 @@ async def guard(request: Request, db: Session = Depends(get_db)):
     def require(condition):
         if not condition:
             raise HTTPException(403, "This resource is outside your workspace.")
+    if parts[0]=="ops":
+        require(not customer)
+        if parts[1]=="pharmacies":
+            require(parts[2]==str(profile))
+        else:
+            from app.modules.ops.model import Supplier, Batch, PurchaseOrder, Prescription
+            model={"suppliers":Supplier,"batches":Batch,"purchase-orders":PurchaseOrder,"prescriptions":Prescription}.get(parts[1])
+            resource=db.get(model,int(parts[2])) if model and parts[2].isdigit() else None
+            require(resource and resource.pharmacy_id==profile)
+        return
     if parts[0] == "catalog":
         return
     if parts[0] == "workspace":

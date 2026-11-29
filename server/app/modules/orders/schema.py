@@ -31,7 +31,7 @@ class OrderConfirmIn(BaseModel):
     actor_id: str = Field(default="1")
     payment_method: PaymentMethod | None = None
     confirmed_via_ui: bool = Field(
-        default=True,
+        default=False,
         description="Must be true (explicit on-screen button click); voice cannot place orders.",
     )
 

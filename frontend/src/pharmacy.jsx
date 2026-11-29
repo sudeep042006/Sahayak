@@ -1,6 +1,3 @@
-import {Prescriptions} from './prescriptions'
-import {Advisor} from './advisor'
-import {Logout,useRail} from './chrome'
 import {Operations} from './workspaces'
 import React, {useEffect, useRef, useState} from 'react'
 import {ArrowRight, Box, ClipboardList, LayoutDashboard, PackageCheck, RefreshCw, Search, ShieldCheck, Sparkles, Store, Truck} from 'lucide-react'
@@ -11,7 +8,6 @@ const labels = {PLACED:'Start review',UNDER_REVIEW:'Accept order',APPROVED:'Acce
 const actions = {PLACED:'review',UNDER_REVIEW:'accept',APPROVED:'accept',ACCEPTED:'dispatch',OUT_FOR_DELIVERY:'deliver'}
 
 export function Pharmacy({Brand}) {
-  const [small,toggle]=useRail('pharmacy')
   const [pharmacies,setPharmacies] = useState([])
   const [pharmacyId,setPharmacyId] = useState('')
   const [orders,setOrders] = useState([])
@@ -36,7 +32,7 @@ export function Pharmacy({Brand}) {
 
   useEffect(() => {
     let active = true
-    Promise.all([api('/users/pharmacies'),api('/session/roster')]).then(([stores,customers]) => {
+    Promise.all([api('/users/pharmacies'),api('/users/elders')]).then(([stores,customers]) => {
       if (!active) return
       setPharmacies(stores)
       setPharmacyId(String(stores.find(p=>String(p.id)===sessionStorage.getItem('profile-PHARMACY'))?.id ?? stores[0]?.id ?? ''))
@@ -128,16 +124,15 @@ export function Pharmacy({Brand}) {
     finally {setBusy(false)}
   }
 
-  return <div className={'workspace '+(small?'rail-small':'')}>
-    <header className="workspace-head">{toggle}<Brand/><span className="head-label">Pharmacy desk</span><span className="ml-auto">{pharmacy?.name}</span><Logout/></header>
+  return <div className="workspace">
+    <header className="workspace-head"><Brand/><span className="head-label">Pharmacy desk</span><a className="button quiet ml-auto" href="#/customer">Customer app</a></header>
     <main className="workspace-grid">
-      <aside className="rail"><div className="rail-store"><span className="tile-icon"><Store size={20}/></span><strong className="rail-title">{pharmacy?.name}</strong></div>
-        <p className="rail-label">WORKSPACE</p>{views.map(([Icon,name]) => <button className={'rail-link ' + (view === name ? 'current' : '')} aria-current={view === name ? 'page' : undefined} key={name} title={name} aria-label={name} onClick={() => navigate(name)}><Icon size={18}/>{name}</button>)}
+      <aside className="rail"><div className="rail-store"><span className="tile-icon"><Store size={20}/></span><label className="field">Pharmacy<select value={pharmacyId} disabled={busy} onChange={event => {setOrders([]);setPharmacyId(event.target.value)}}>{!pharmacies.length && <option value="">No pharmacy loaded</option>}{pharmacies.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label></div>
+        <p className="rail-label">WORKSPACE</p>{views.map(([Icon,name]) => <button className={'rail-link ' + (view === name ? 'current' : '')} aria-current={view === name ? 'page' : undefined} key={name} onClick={() => navigate(name)}><Icon size={18}/>{name}</button>)}
       </aside>
       <section className="desk">
         <div className="section-head"><div><p className="eyebrow">PHARMACY DESK</p><h1>{view === 'Overview' ? 'Pharmacy overview' : view}</h1><p>{pharmacy ? pharmacy.name + ' · ' + pharmacy.city : 'Manage orders and browse the medicine catalog.'}</p></div>
         {['Overview','Orders','Prescriptions'].includes(view) && <button className="button quiet" disabled={!pharmacyId || busy} onClick={refresh}><RefreshCw size={17}/> Refresh</button>}</div>
-        {view==='Prescriptions'&&pharmacy&&<Prescriptions id={pharmacy.id} pharmacy/>}
         {error && <p className="error" role="alert">{error}</p>}
         {['Overview','Orders','Prescriptions'].includes(view) && <label className="search queue-search"><Search size={18}/><input aria-label="Search queue" value={queueSearch} onChange={e=>setQueueSearch(e.target.value)} placeholder="Search orders, medicines or patients"/></label>}
         {view === 'Overview' && <div className="metrics">{stats.map(([Icon,label,count],index) => <article className={'metric tone-' + index} key={label}><span className="tile-icon"><Icon size={21}/></span><strong>{count}</strong><span>{label}</span></article>)}</div>}
@@ -157,7 +152,6 @@ export function Pharmacy({Brand}) {
         </section>}
       </section>
     </main>
-    {pharmacy&&<Advisor pharmacy={pharmacy} view={view} navigate={navigate}/>}
     <dialog ref={dialog} className="sheet"><div className="section-head"><h2>{selected?.order_number}</h2><button className="button quiet" onClick={() => dialog.current.close()}>Close</button></div>
       {selected && <><p className="status">{statusLabel(selected.status)}</p>{selected.items.map(i => <div className="sheet-row" key={i.id}><strong>{i.medicine_name} × {i.quantity}</strong><span>{money.format(i.line_total_inr)}</span></div>)}
       {selected.status === 'CHANGES_PROPOSED' && <p>Waiting for customer approval of the proposed change.</p>}

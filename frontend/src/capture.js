@@ -4,12 +4,12 @@ export async function captureTurn(call, isCurrent, setPhase, onReply, onError){
   function release(){
     cancelAnimationFrame(frame)
     if(recorder?.state==='recording')recorder.stop()
-    stream?.getTracks().forEach(track=>track.stop())
+    if(!call.stream)stream?.getTracks().forEach(track=>track.stop())
     if(context && context.state!=='closed')context.close().catch(()=>{})
   }
   call.release=release
   try{
-    stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true}})
+    stream=call.stream||await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true}})
     if(!isCurrent()){release();return}
     context=new AudioContext()
     await context.resume()

@@ -1,5 +1,6 @@
 import {Prescriptions} from './prescriptions'
-import {Logout,useRail} from './chrome'
+import {clearSession} from './session'
+import {useRail} from './chrome'
 import React,{useEffect,useState} from 'react'
 import {api,money,statusLabel} from './api'
 import {AudioLines,UserRound,Wallet,HeartPulse,Pill,CalendarDays,Search,ClipboardList} from 'lucide-react'
@@ -29,7 +30,7 @@ export function Care({Brand}){
   const meds=person?.usual_medicines||[],entries=data?.entries||[],routines=data?.routines||[]
   useEffect(()=>{const tick=()=>{const now=new Date(),time=String(now.getHours()).padStart(2,'0')+':'+String(now.getMinutes()).padStart(2,'0');for(const r of data?.routines||[]){const key='alarm-'+selectId+'-'+r.id+'-'+now.toDateString();if(r.at===time&&!sessionStorage.getItem(key)){sessionStorage.setItem(key,'1');const msg='Medicine reminder: '+(meds.find(m=>m.medicine_code===r.code)?.medicine_name||r.code);setAlarm(msg);if(window.speechSynthesis)window.speechSynthesis.speak(new SpeechSynthesisUtterance(msg))}}};tick();const t=setInterval(tick,12000);return()=>clearInterval(t)},[data,person,selectId])
   const sections=[[Pill,'Medicine box'],[Search,'Nearby prices'],[CalendarDays,'Daily routine'],[HeartPulse,'Health journal'],[ClipboardList,'Orders'],[ClipboardList,'Prescriptions'],[Wallet,'Billing'],[UserRound,'Profile']]
-  return <div className={'workspace '+(small?'rail-small':'')}><header className="workspace-head">{toggle}<Brand/><a className="button dark ml-auto" href="#/customer"><AudioLines size={17}/>Voice room</a><Logout/></header><main className="workspace-grid"><aside className="rail"><b className="rail-title">{person?.name}</b>{sections.map(([I,t])=><button className={'rail-link '+(section===t?'current':'')} key={t} title={t} aria-label={t} onClick={()=>setSection(t)}><I size={17}/>{t}</button>)}</aside><section className="desk"><div className="section-head"><div><small>Customer workspace</small><h1>{section}</h1></div></div>{alarm&&<button onClick={()=>setAlarm('')}>{alarm} · Dismiss</button>}
+  return <div className={'workspace '+(small?'rail-small':'')}><header className="workspace-head">{toggle}<Brand/><a className="button dark ml-auto" href="/customer/app"><AudioLines size={17}/>Voice room</a><button className="button quiet" onClick={async()=>{await clearSession();location.assign('/customer/login')}}>Sign out</button></header><main className="workspace-grid"><aside className="rail"><b className="rail-title">{person?.name}</b>{sections.map(([I,t])=><button className={'rail-link '+(section===t?'current':'')} key={t} title={t} aria-label={t} onClick={()=>setSection(t)}><I size={17}/>{t}</button>)}</aside><section className="desk"><div className="section-head"><div><small>Customer workspace</small><h1>{section}</h1></div></div>{alarm&&<button onClick={()=>setAlarm('')}>{alarm} · Dismiss</button>}
     {(err||pe||oe||qe||profilesError)&&<p className="error">{err||pe||oe||qe||profilesError}</p>}<div className="panel desk-panel" key={selectId+section}>
     {section==='Prescriptions'&&<Prescriptions id={selectId}/>}
     {section==='Profile'&&person&&<Form onSave={f=>save('profile',f)}>{['name','phone','address'].map(n=><Input key={n} label={n} name={n} defaultValue={person[n]}/>)}</Form>}
