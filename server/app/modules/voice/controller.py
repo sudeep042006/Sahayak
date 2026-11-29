@@ -20,6 +20,7 @@ from app.modules.orders.schema import OrderOut
 from app.modules.users import controller as users_controller
 from app.modules.voice.model import VoiceCallSession, VoiceTurnLog
 from app.modules.voice.schema import BlockedMedicineNotice, VoiceTurnOut
+from app.modules.voice.tracking import current_position
 
 SIMULATION_STATUS = "Sarvam API key not set — Browser Voice & Simulation Mode"
 LIVE_STATUS = "Sarvam AI Live Mode (saaras:v4 + bulbul:v4-flash)"
@@ -175,6 +176,8 @@ AGENT_TOOLS: list[dict[str, Any]] = [
 def normalize_language(language: str | None) -> str:
     """Normalize language string into mr-IN, hi-IN, or en-IN."""
     raw = (language or "mr-IN").strip().lower()
+    if raw.startswith("ta") or "tamil" in raw:
+        return "ta-IN"
     if raw.startswith("mr") or "marathi" in raw:
         return "mr-IN"
     if raw.startswith("hi") or "hindi" in raw:
@@ -201,22 +204,31 @@ def _is_affirmative(text: str) -> bool:
     norm = re.sub(r"\s+", " ", text.lower()).strip()
     return bool(
         re.search(
-            r"\b(yes|yeah|yep|haan|ha|ho|hoy|correct|right|ok|okay|sure|confirm|fetch|turn on)\b|हो|होय|हाँ|जी|सही",
+            r"\b(yes|yeah|yep|haan|ha|ho|hoy|correct|right|ok|okay|sure|confirm|fetch|turn on)\b|हो|होय|हाँ|जी|सही|ஆம்|ஆமாம்",
             norm,
         )
     )
 
 
+def _confirms_purchase(text: str) -> bool:
+    cleaned = re.sub(r"[.,?!।]+", "", text.lower()).strip()
+    return bool(re.fullmatch(
+        r"(?:yes|yes please|yes place (?:my |the )?order|place my order|confirm order|"
+        r"haan|ha|ho|hoy|हाँ|हां|हो|होय|जी हाँ|ऑर्डर पक्का करो|ऑर्डर करा|ஆம்|ஆமாம்|ஆர்டர் செய்யுங்கள்)",
+        cleaned,
+    ))
+
+
 def _is_negative(text: str) -> bool:
     norm = re.sub(r"\s+", " ", text.lower()).strip()
-    return bool(re.search(r"\b(no|nope|nahi|na|wrong|change)\b|नाही|नहीं", norm))
+    return bool(re.search(r"\b(no|nope|nahi|na|wrong|change)\b|नाही|नहीं|இல்லை", norm))
 
 
 def _wants_move_forward(text: str) -> bool:
     norm = re.sub(r"\s+", " ", text.lower()).strip()
     return bool(
         re.search(
-            r"\b(move forward|forward|proceed|skip|next|compare|search|price|aage badho|chalo|pudhe|pudhe chala|yes)\b|पुढे|आगे",
+            r"\b(move forward|forward|proceed|skip|next|compare|search|price|aage badho|chalo|pudhe|pudhe chala|yes)\b|पुढे|आगे|தொடருங்கள்",
             norm,
         )
     )
@@ -226,7 +238,7 @@ def _wants_lock_offer(text: str) -> bool:
     norm = re.sub(r"\s+", " ", text.lower()).strip()
     return bool(
         re.search(
-            r"\b(lock|ship|deliver|send to my location|no,?\s*lock|yes|proceed|finalize|book)\b|लॉक|पाठवा",
+            r"\b(lock|ship|deliver|send it|send to my location|no,?\s*lock|yes|proceed|finalize|book)\b|लॉक|पाठवा|அனுப்புங்கள்",
             norm,
         )
     )
@@ -241,7 +253,8 @@ def _detect_intent(transcript: str) -> str:
         for pat in [
             r"\bkitni goli\b", r"\bgoliya\b", r"\bbachi hai\b",
             r"\bpillbox\b", r"\bremaining\b", r"\bleft\b",
-            r"किती गोळ्या", r"कितनी गोलियां",
+            r"किती गोळ्या", r"कितनी गोलियां", r"कितनी दवा", r"किती औषध",
+            r"\bhow many\b.*\b(medicines|pills|tablets|do i have)\b", r"எத்தனை.*(மருந்து|மாத்திரை)",
         ]
     ):
         return "PILLBOX_CHECK"
@@ -254,6 +267,9 @@ def _detect_intent(transcript: str) -> str:
         ]
     ):
         return "PURCHASE_HISTORY"
+
+    if re.search(r"\b(captain|delivery driver|courier|map|track my (order|delivery))\b|कॅप्टन|कैप्टन|नकाशा|नक्शा|டெலிவரி|வரைபடம்", text):
+        return "TRACK_DELIVERY"
 
     if any(
         re.search(pat, text)
@@ -390,6 +406,8 @@ def _get_or_create_call_session(
         )
         db.add(session)
         db.flush()
+    elif session.elder_id != elder_id:
+        raise HTTPException(404, "Voice session not found.")
     return session
 
 
@@ -481,6 +499,19 @@ def _pick_lang_text(language: str, *, mr: str, hi: str, en: str) -> str:
     if language == "hi-IN":
         return hi
     return en
+
+
+def _purchase_prompt(language, address, order, comparison, pharmacy_id=None):
+    quote = next((q for q in comparison.quotes if q.pharmacy_id == (pharmacy_id or comparison.lowest_pharmacy_id)), None) if comparison else None
+    amount = int(quote.total_inr if quote else order.total_amount_inr)
+    items = ", ".join(f"{i.medicine_name} × {i.quantity}" for i in order.items)
+    if language == "ta-IN":
+        return f"{items}, ரூபாய் {amount}. முகவரி {address}. ஆர்டர் செய்ய ஆம் என்று சொல்லுங்கள்."
+    return _pick_lang_text(language,
+        mr=f"{items}, {amount} रुपये. पत्ता {address}. ऑर्डर करण्यासाठी हो म्हणा.",
+        hi=f"{items}, {amount} रुपये। पता {address}। ऑर्डर देने के लिए हाँ कहें।",
+        en=f"{items}. Total {amount} rupees. Delivery to {address}. Say yes to place this order.",
+    )
 
 
 def _execute_agent_tool(
@@ -776,6 +807,9 @@ def _execute_agent_tool(
             ),
         }
 
+    if tool_name == "fetch_fallback_address" and (order_obj is None or order_obj.status != OrderStatus.DRAFT or not order_obj.items):
+        raise HTTPException(409, "There is no order to confirm.")
+
     if tool_name == "fetch_fallback_address":
         comparison = _compare_order_across_pharmacies(db, order_obj) if order_obj else None
         session.call_state = STATE_4_LOCATION
@@ -794,12 +828,7 @@ def _execute_agent_tool(
             "blocked_items": [],
             "location_address": session.resolved_address,
             "delivery_captain": None,
-            "default_reply": _pick_lang_text(
-                language,
-                mr=f"तुमचा पत्ता मिळाला आहे — {session.resolved_address}. हाच तुमचा पत्ता आहे का?",
-                hi=f"आपका पता मिल गया है — {session.resolved_address}। क्या यही आपका पता है?",
-                en=f"Got it — your location is {session.resolved_address}. Is this your location sir?",
-            ),
+            "default_reply": _purchase_prompt(language, session.resolved_address, order_obj, comparison, session.selected_pharmacy_id),
         }
 
     if tool_name == "lock_order_and_hangup":
@@ -849,6 +878,8 @@ def _execute_agent_tool(
                 ),
             }
 
+        if order_obj.status != OrderStatus.DRAFT or not session.awaiting_address_confirm or not _confirms_purchase(transcript):
+            raise HTTPException(409, "Please review the order and explicitly confirm it first.")
         comparison = _compare_order_across_pharmacies(db, order_obj)
         target_pharmacy_id = session.selected_pharmacy_id or comparison.lowest_pharmacy_id
         locked_order = orders_controller.lock_verified_call_order(
@@ -879,14 +910,40 @@ def _execute_agent_tool(
             "eta_minutes": eta_mins,
             "default_reply": _pick_lang_text(
                 language,
-                mr=f"ऑर्डर लॉक झाली आहे! आमचे कॅप्टन राजेश सुमारे {eta_mins} मिनिटांत तुमच्या घरी पोहोचतील. धन्यवाद, काळजी घ्या आणि निरोगी राहा!",
-                hi=f"ऑर्डर लॉक हो गया है! हमारे कैप्टन राजेश करीब {eta_mins} मिनट में आपके घर पहुंचेंगे। धन्यवाद, स्वस्थ रहिए, आपका दिन शुभ हो!",
-                en=f"Order locked! Captain Rajesh is on the way and will reach you in about {eta_mins} minutes. Thank you, have a nice day, be healthy!",
+                mr=f"{locked_order.order_number} ऑर्डर फार्मसीकडे तपासणीसाठी पाठवली आहे.",
+                hi=f"ऑर्डर {locked_order.order_number} जांच के लिए फार्मेसी को भेज दिया है।",
+                en=f"Order {locked_order.order_number} is with the pharmacy for review.",
             ),
+        }
+
+    if tool_name == "track_delivery":
+        recent = orders_controller.list_orders(db, elder_id=elder_id)
+        latest = next((o for o in recent if o.status == OrderStatus.OUT_FOR_DELIVERY), None)
+        latest = latest or next((o for o in recent if o.status != OrderStatus.DRAFT), None)
+        point = current_position(db, latest)
+        text = _pick_lang_text(language,
+            mr="कॅप्टनचे शेवटचे ठिकाण नकाशावर आहे." if point else "कॅप्टनचे सध्याचे ठिकाण उपलब्ध नाही.",
+            hi="कैप्टन की आखिरी लोकेशन नक्शे पर है।" if point else "कैप्टन की लोकेशन अभी उपलब्ध नहीं है।",
+            en="I opened the captain’s latest shared location." if point else "The captain’s live location is not available yet.",
+        )
+        if language == "ta-IN":
+            text = "ஓட்டுநரின் இருப்பிடம் வரைபடத்தில் உள்ளது." if point else "ஓட்டுநரின் இருப்பிடம் இன்னும் கிடைக்கவில்லை."
+        return {
+            "intent": "TRACK_DELIVERY", "tool_used": tool_name, "call_state": session.call_state,
+            "ui_action": "SHOW_TRACKING", "hang_up": False, "order": latest,
+            "location_address": None, "delivery_captain": latest.delivery_captain if latest else None,
+            "default_reply": text,
         }
 
     if tool_name == "check_home_pillbox":
         usual_rows = users_controller.get_elder_usual_medicines(db, elder_id)
+        matches = catalog_controller.match_medicines_in_text(db, transcript)
+        if matches:
+            codes = {medicine.code for medicine in matches}
+            usual_rows = [row for row in usual_rows if row.medicine_code in codes]
+        total = sum(row.remaining_tablets for row in usual_rows)
+        if language == "ta-IN":
+            summary = ", ".join(f"{row.medicine_name}: {row.remaining_tablets}" for row in usual_rows)
         summary_en = "; ".join(
             f"{u.medicine_name}: {u.remaining_tablets} left"
             + (" (Low Stock)" if u.remaining_tablets <= 3 else "")
@@ -914,11 +971,11 @@ def _execute_agent_tool(
             "blocked_items": [],
             "location_address": session.resolved_address,
             "delivery_captain": None,
-            "default_reply": _pick_lang_text(
+            "default_reply": f"மொத்தம் {total} மாத்திரைகள் உள்ளன. {summary}" if language == "ta-IN" else _pick_lang_text(
                 language,
-                mr=f"तुमच्या घरच्या औषधांच्या पेटीत {summary_mr}.",
-                hi=f"आपकी घर की दवाई पेटी में {summary_hi}।",
-                en=f"Your Home Medicine Box: {summary_en}.",
+                mr=f"एकूण {total} गोळ्या शिल्लक आहेत. {summary_mr}",
+                hi=f"कुल {total} गोलियां बची हैं। {summary_hi}",
+                en=f"You have {total} tablets recorded across {len(usual_rows)} medicines. {summary_en}",
             ),
         }
 
@@ -1171,6 +1228,12 @@ def _run_deterministic_step(
         else orders_controller.get_active_draft_order(db, elder_id)
     )
 
+    if intent == "TRACK_DELIVERY":
+        return _execute_agent_tool(
+            db, tool_name="track_delivery", tool_args={}, session=session,
+            elder_id=elder_id, elder_address=elder_address, pharmacy_name=pharmacy_name,
+            transcript=transcript, language=language,
+        )
     if intent == "PILLBOX_CHECK":
         return _execute_agent_tool(
             db, tool_name="check_home_pillbox", tool_args={}, session=session,
@@ -1260,7 +1323,7 @@ def _run_deterministic_step(
 
     if session.call_state == STATE_4_LOCATION and order_obj is not None:
         if not session.awaiting_address_confirm:
-            if _is_affirmative(transcript):
+            if _is_affirmative(transcript) or re.search(r"saved address|home address|घर का पता|घरचा पत्ता|வீட்டு முகவரி", transcript.lower()):
                 return _execute_agent_tool(
                     db, tool_name="fetch_fallback_address", tool_args={}, session=session,
                     elder_id=elder_id, elder_address=elder_address, pharmacy_name=pharmacy_name,
@@ -1272,7 +1335,7 @@ def _run_deterministic_step(
                 transcript=transcript, language=language,
             )
 
-        if _is_affirmative(transcript):
+        if _confirms_purchase(transcript):
             return _execute_agent_tool(
                 db, tool_name="lock_order_and_hangup", tool_args={}, session=session,
                 elder_id=elder_id, elder_address=elder_address, pharmacy_name=pharmacy_name,
@@ -1407,7 +1470,9 @@ async def handle_voice_greet(
     openrouter_key = _effective_openrouter_key()
 
     session = _get_or_create_call_session(db, session_id=session_id, elder_id=elder.id)
-    if lang == "mr-IN":
+    if lang == "ta-IN":
+        greeting = "வணக்கம். நான் சகாயக். எந்த மருந்து வேண்டும் அல்லது எத்தனை மாத்திரை உள்ளது என்று கேளுங்கள்."
+    elif lang == "mr-IN":
         greeting = f"नमस्कार {elder.name.split()[0]} आजी! मी सहाय्यक बोलतेय. आज तुम्हाला कोणते औषध हवे आहे?"
     elif lang == "hi-IN":
         greeting = f"नमस्ते {elder.name.split()[0]} जी! मैं सहायक बोल रही हूँ। बताइए, आज आपको कौन सी दवाई चाहिए?"
@@ -1459,6 +1524,8 @@ async def handle_voice_location(
     openrouter_key = _effective_openrouter_key()
 
     session = _get_or_create_call_session(db, session_id=session_id, elder_id=elder.id)
+    if session.call_state != STATE_4_LOCATION:
+        raise HTTPException(409, "Location was not requested for this order.")
     session.latitude = latitude
     session.longitude = longitude
 
@@ -1477,12 +1544,9 @@ async def handle_voice_location(
         else orders_controller.get_active_draft_order(db, elder.id)
     )
     comparison = _compare_order_across_pharmacies(db, order_obj) if order_obj else None
-    readback_text = _pick_lang_text(
-        lang,
-        mr=f"तुमचा पत्ता मिळाला आहे — {fetched_address}. हाच तुमचा पत्ता आहे का?",
-        hi=f"आपका पता मिल गया है — {fetched_address}। क्या यही आपका पता है?",
-        en=f"Got it — your location is {fetched_address}. Is this your location sir?",
-    )
+    if not order_obj or order_obj.status != OrderStatus.DRAFT or not order_obj.items:
+        raise HTTPException(409, "There is no order to confirm.")
+    readback_text = _purchase_prompt(lang, fetched_address, order_obj, comparison, session.selected_pharmacy_id)
     _append_history(session, "assistant", readback_text)
     db.commit()
 
@@ -1642,7 +1706,9 @@ async def handle_voice_turn(
         session = _get_or_create_call_session(db, session_id=session_id, elder_id=elder.id)
         result: dict[str, Any] | None = None
 
-        if openrouter_key:
+        intent = _detect_intent(resolved_transcript)
+        deterministic = intent in {"PILLBOX_CHECK", "TRACK_DELIVERY"} or session.call_state == STATE_4_LOCATION
+        if openrouter_key and not deterministic:
             result = await _run_openrouter_agent(
                 db,
                 api_key=openrouter_key,
@@ -1666,6 +1732,21 @@ async def handle_voice_turn(
             )
 
         readback_text = str(result["default_reply"])
+        if lang == "ta-IN":
+            intent = result["intent"]
+            order = result.get("order")
+            quotes = result.get("comparison")
+            if intent == "ORDER_LOCKED" and order:
+                readback_text = f"ஆர்டர் {order.order_number} மருந்தகத்தின் சரிபார்ப்புக்கு அனுப்பப்பட்டது."
+            elif result["ui_action"] == "TRIGGER_GPS":
+                readback_text = "சேமித்த முகவரியைப் பயன்படுத்த ஆம் என்று சொல்லுங்கள்."
+            elif result["ui_action"] == "SHOW_COMPARISON" and quotes:
+                readback_text = f"குறைந்த விலை ரூபாய் {int(quotes.min_price_inr)}. அனுப்புங்கள் என்று சொல்லுங்கள்."
+            elif result["ui_action"] == "SHOW_DRAFT" and order:
+                names = ", ".join(i.medicine_name for i in order.items)
+                readback_text = f"{names} சேர்க்கப்பட்டது. தொடருங்கள் என்று சொல்லுங்கள்."
+            elif intent == "UNRECOGNIZED":
+                readback_text = "மருந்தின் பெயரை அல்லது எத்தனை மாத்திரை உள்ளது என்று சொல்லுங்கள்."
         _append_history(session, "user", resolved_transcript)
         _append_history(session, "assistant", readback_text)
 

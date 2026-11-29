@@ -19,6 +19,12 @@ npm run dev
 
 Open the Vite URL printed in the terminal. Vite proxies the API and existing customer image to FastAPI on port 3000. Set `FASTAPI_URL` in `frontend/.env.local` if the server is elsewhere.
 
-The microphone uses browser speech recognition and fills the composer for review before sending. Typed input is available in every browser. Responses use server audio when supplied or browser speech synthesis when available. Orders require an on-screen confirmation.
+The customer opens the demo welcome page, selects a profile and language, and grants microphone access once. Use a browser with Web Speech recognition and synthesis. Keep the page open and active. Recognition pauses during spoken replies and resumes automatically. English, Hindi, Marathi, and Tamil can be selected or requested by name during a conversation. Browser voice availability varies by device.
 
-Run `npm run build` to produce `dist/`. Serve that directory with a same-origin reverse proxy to FastAPI for `/api` and `/static/images`. Vite preview uses the local development proxy. The included server uses seeded profiles, so the frontend profile selectors are intended for local development and demonstrations.
+Try saying “How many tablets do I have?”, “I need Telma 40”, “Move forward”, “Send it”, “Use my saved address”, then “Yes” after the assistant reads the order and total. You can say “Repeat”, “New conversation”, or “End call”. Voice sessions and turn context live in FastAPI. The sidebar stores recent session titles and IDs on the current device.
+
+For GPS tracking, dispatch an order from the pharmacy desk and make a captain link. Open the link on the captain’s device, start sharing, and keep that page active. The customer can ask “Where is the captain?” to open a map with the latest shared position. Tracking needs HTTPS or localhost. Coordinates older than three minutes are hidden, links expire after four hours, and the endpoint stops accepting and serving positions when an order is no longer out for delivery. The map sends displayed coordinates to OpenStreetMap.
+
+The welcome screen uses demo accounts. Restrict this prototype to a trusted environment. The existing demo pharmacy and profile endpoints need real authentication and authorization before they can handle production data.
+
+Run `npm run build` to produce `dist/`, then restart FastAPI. If `frontend/dist/` is present, FastAPI serves it at `/` alongside the API. Vite preview also uses the local development proxy.

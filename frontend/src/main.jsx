@@ -3,6 +3,7 @@ import {createRoot} from 'react-dom/client'
 import {Activity, ArrowRight, AudioLines, Box, Headphones, LayoutGrid, Mic, ShieldCheck, Store} from 'lucide-react'
 import {Customer} from './customer'
 import {Pharmacy} from './pharmacy'
+import {Captain} from './captain'
 import './style.css'
 
 export function Brand() {
@@ -41,6 +42,8 @@ function App() {
   useEffect(() => {
     document.title = page === '#/customer' ? 'Voice assistant · Sahayak' : page === '#/pharmacy' ? 'Pharmacy desk · Sahayak' : 'Sahayak · Medicine made simpler'
   },[page])
+  const captain = /^#\/captain\/([A-Za-z0-9_-]{43})$/.exec(page)
+  if (captain) return <Captain Brand={Brand} token={captain[1]}/>
   if (page === '#/customer') return <Customer Brand={Brand}/>
   if (page === '#/pharmacy') return <Pharmacy Brand={Brand}/>
   return <Landing/>

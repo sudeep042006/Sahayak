@@ -1,182 +1,219 @@
 import React, {useEffect, useRef, useState} from 'react'
-import {ArrowUp, AudioLines, ClipboardList, Grid2X2, MapPin, Mic, Package, PhoneOff, Plus, RotateCcw, Settings, ShieldCheck} from 'lucide-react'
+import {AudioLines, Clock3, History, MapPin, Mic, PhoneOff, Plus} from 'lucide-react'
 import {api, money, statusLabel} from './api'
 
-const tabs = [[ClipboardList,'Orders'],[Package,'Medicine box'],[ShieldCheck,'Prescriptions'],[MapPin,'Nearby pharmacies'],[Settings,'Settings']]
+const languages = {
+  'en-IN': ['English', /english|इंग्रजी|अंग्रेजी|ஆங்கிலம்/i, 'I’ll speak in English.'],
+  'hi-IN': ['हिंदी', /hindi|हिंदी|हिन्दी|இந்தி/i, 'मैं हिंदी में बात करूँगी।'],
+  'mr-IN': ['मराठी', /marathi|मराठी|மராத்தி/i, 'मी मराठीत बोलेन.'],
+  'ta-IN': ['தமிழ்', /tamil|தமிழ்|तमिल/i, 'நான் தமிழில் பேசுவேன்.'],
+}
+
+function readHistory(elderId) {
+  try {return JSON.parse(localStorage.getItem('sahayak-calls-' + elderId) || '[]')}
+  catch {return []}
+}
+
+function Tracking({order, session}) {
+  const [data,setData] = useState(null)
+  useEffect(() => {
+    if (!order || !session) return
+    let active = true
+    const check = async () => {
+      try {
+        const result = await api('/tracking/orders/' + order.id + '/customer-position',{session_id:session})
+        if (active) setData(result)
+      } catch {if (active) setData(null)}
+    }
+    check()
+    const timer = setInterval(check,10000)
+    return () => {active = false;clearInterval(timer)}
+  },[order?.id,session])
+  const point = data?.position
+  const map = point && new URLSearchParams({
+    bbox:[point.longitude-.008,point.latitude-.006,point.longitude+.008,point.latitude+.006].join(','),
+    layer:'mapnik',marker:[point.latitude,point.longitude].join(','),
+  })
+  return <section className="voice-result"><div className="result-label"><MapPin size={19}/> Delivery tracking</div>
+    <h2>{order?.delivery_captain || 'Delivery captain'}</h2>
+    <p>{order ? order.order_number + ' · ' + statusLabel(data?.status || order.status) : 'No delivery order found.'}</p>
+    {map ? <><iframe title="Captain location on OpenStreetMap" src={'https://www.openstreetmap.org/export/embed.html?' + map} referrerPolicy="no-referrer"/><small>Shared at {new Date(point.updated_at).toLocaleTimeString()}</small></> : <p>{data?.status === 'DELIVERED' ? 'This delivery is complete.' : 'Waiting for a recent location from the captain.'}</p>}
+  </section>
+}
 
 export function Customer({Brand}) {
-  const [elders,setElders] = useState([])
+  const [profiles,setProfiles] = useState([])
   const [elderId,setElderId] = useState('')
   const [language,setLanguage] = useState('en-IN')
-  const [messages,setMessages] = useState([])
-  const [orders,setOrders] = useState([])
-  const [pharmacies,setPharmacies] = useState([])
-  const [value,setValue] = useState('')
-  const [busy,setBusy] = useState(false)
-  const [listening,setListening] = useState(false)
-  const [active,setActive] = useState(false)
+  const [phase,setPhase] = useState('idle')
+  const [result,setResult] = useState(null)
   const [error,setError] = useState('')
-  const [order,setOrder] = useState(null)
-  const [comparison,setComparison] = useState(null)
-  const [locationNeeded,setLocationNeeded] = useState(false)
-  const [address,setAddress] = useState('')
-  const session = useRef(null)
-  const recognition = useRef(null)
-  const player = useRef(null)
-  const lastReply = useRef(null)
-  const sheet = useRef(null)
-  const bottom = useRef(null)
-  const mounted = useRef(true)
-  const [tab,setTab] = useState('Menu')
-  const elder = elders.find(item => String(item.id) === elderId)
+  const [history,setHistory] = useState([])
+  const [showHistory,setShowHistory] = useState(false)
+  const [entered,setEntered] = useState(false)
+  const current = useRef(null)
+  const active = useRef(null)
+  const Support = window.SpeechRecognition || window.webkitSpeechRecognition
+  const elder = profiles.find(profile => String(profile.id) === elderId)
 
   useEffect(() => {
+    let mounted = true
     api('/users/elders').then(data => {
-      if (!mounted.current) return
-      setElders(data)
-      setElderId(String(data[0]?.id ?? ''))
-      if (!data.length) setError('There are no customer profiles on this server.')
-    }).catch(err => setError(err.message))
-    return () => {
-      mounted.current = false
-      recognition.current?.abort()
-      player.current?.pause()
+      if (mounted) {setProfiles(data);setElderId(String(data[0]?.id ?? ''))}
+    }).catch(err => {if (mounted) setError(err.message)})
+    return () => {mounted = false;stop(false)}
+  },[])
+  useEffect(() => {if (elderId) setHistory(readHistory(elderId))},[elderId])
+
+  function record(call, title) {
+    const entries = readHistory(call.elderId)
+    const previous = entries.find(x => x.id === call.id)
+    const entry = {id:call.id,title:previous?.title || title?.slice(0,60) || 'Voice conversation',language:call.language,time:new Date().toISOString()}
+    const next = [entry,...entries.filter(x => x.id !== call.id)].slice(0,30)
+    try {localStorage.setItem('sahayak-calls-' + call.elderId,JSON.stringify(next))} catch {}
+    setHistory(next)
+  }
+  function stop(render = true) {
+    const call = active.current
+    active.current = null
+    if (call) {
+      clearTimeout(call.timer)
+      call.recognition?.abort()
+      call.audio?.pause()
       window.speechSynthesis?.cancel()
     }
-  },[])
-  useEffect(() => {bottom.current?.scrollIntoView({block:'nearest', behavior:'smooth'})},[messages,order])
+    if (render) setPhase('idle')
+  }
+  function speak(call, text, audio) {
+    if (active.current !== call) return
+    setPhase('speaking')
+    let completed = false
+    function done() {
+      if (completed || active.current !== call) return
+      completed = true
+      clearTimeout(call.timer)
+      call.timer = setTimeout(() => listen(call),450)
+    }
+    function browserVoice() {
+      if (!window.speechSynthesis || !text) {done();return}
+      const voice = new SpeechSynthesisUtterance(text)
+      voice.lang = call.language
+      voice.rate = .88
+      voice.onend = voice.onerror = done
+      window.speechSynthesis.speak(voice)
+    }
+    call.timer = setTimeout(() => {
+      call.audio?.pause()
+      window.speechSynthesis?.cancel()
+      done()
+    },Math.max(12000,text.length * 110))
+    if (!audio) {browserVoice();return}
+    const player = new Audio('data:audio/mpeg;base64,' + audio)
+    call.audio = player
+    player.onended = done
+    player.play().catch(() => {if (active.current === call) browserVoice()})
+  }
 
-  function speak(reply, slow = false) {
-    player.current?.pause()
-    window.speechSynthesis?.cancel()
-    if (reply.audio_base64) {
-      const audio = new Audio('data:audio/mpeg;base64,' + reply.audio_base64)
-      audio.playbackRate = slow ? .85 : 1
-      player.current = audio
-      audio.play().catch(() => {})
-    } else if (window.speechSynthesis && reply.readback_text) {
-      const utterance = new SpeechSynthesisUtterance(reply.readback_text)
-      utterance.lang = reply.language || language
-      utterance.rate = slow ? .75 : reply.tts_pace || .9
-      window.speechSynthesis.speak(utterance)
+  async function turn(call, transcript) {
+    if (active.current !== call) return
+    if (/^(end (the )?call|stop listening|goodbye|कॉल बंद करो|कॉल बंद करा|அழைப்பை நிறுத்து)[.!।]?$/i.test(transcript)) {stop();return}
+    if (/^(new (conversation|call)|नई बातचीत|नवीन संभाषण|புதிய உரையாடல்)[.!।]?$/i.test(transcript)) {begin(null,call.language);return}
+    if (/^(repeat|say that again|फिर से बोलो|पुन्हा सांगा|மீண்டும் சொல்லுங்கள்)[.!।]?$/i.test(transcript) && call.last) {
+      speak(call,call.last.readback_text,call.last.audio_base64);return
+    }
+    const asksForLanguage = /speak|switch|in |बोल|भाषा|பேசு|மொழி/i.test(transcript) || transcript.trim().split(/\s+/).length === 1
+    const nextLanguage = asksForLanguage && transcript.length < 95 && Object.entries(languages).find(([,entry]) => entry[1].test(transcript))
+    if (nextLanguage) {
+      const [code,entry] = nextLanguage
+      call.language = code
+      setLanguage(code)
+      record(call)
+      speak(call,entry[2])
+      return
+    }
+    record(call,transcript)
+    setPhase('thinking')
+    setError('')
+    try {
+      const response = await api('/voice/turn',{transcript,language:call.language,elder_id:Number(call.elderId),session_id:call.id})
+      if (active.current !== call) return
+      call.last = response
+      if (response.ui_action === 'SHOW_TRACKING' || response.order || response.ui_action === 'HIGHLIGHT_PILLBOX') setResult(response)
+      speak(call,response.readback_text,response.audio_base64)
+    } catch (err) {
+      if (active.current !== call) return
+      setError(err.message)
+      stop()
     }
   }
 
-  async function request(work) {
-    setBusy(true)
-    setError('')
-    try {await work()}
-    catch (err) {if (mounted.current) setError(err.message)}
-    finally {if (mounted.current) setBusy(false)}
-  }
-
-  function reset() {
-    recognition.current?.abort()
-    player.current?.pause()
-    window.speechSynthesis?.cancel()
-    session.current = null
-    lastReply.current = null
-    setMessages([])
-    setOrder(null)
-    setComparison(null)
-    setLocationNeeded(false)
-    setAddress('')
-    setActive(false)
-    setError('')
-    setValue('')
-  }
-
-  function apply(reply) {
-    if (!mounted.current) return
-    session.current = reply.session_id || session.current
-    lastReply.current = reply
-    if (reply.readback_text) setMessages(items => [...items,{role:'Sahayak',text:reply.readback_text}])
-    if (reply.order) setOrder(reply.order)
-    if (reply.pharmacy_comparison) setComparison(reply.pharmacy_comparison)
-    setLocationNeeded(reply.ui_action === 'TRIGGER_GPS')
-    setAddress(reply.ui_action === 'SHOW_ADDRESS_CONFIRM' ? reply.location_address || 'Use my saved address' : '')
-    setActive(!reply.hang_up)
-    speak(reply)
-  }
-
-  const payload = () => ({elder_id:Number(elderId),language,session_id:session.current ??= crypto.randomUUID()})
-  const start = () => request(async () => apply(await api('/voice/greet',payload())))
-  function send(text, confirmAddress = false) {
-    const transcript = text.trim()
-    if (!transcript || !elderId || busy || (address && !confirmAddress)) return
-    setValue('')
-    setMessages(items => [...items,{role:'You',text:transcript}])
-    request(async () => apply(await api('/voice/turn',{...payload(),transcript})))
-  }
-
-  function mic() {
-    if (listening) {recognition.current?.stop();return}
-    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition
-    if (!SpeechRecognition) {setError('Speech recognition is unavailable in this browser. You can type below.');return}
-    player.current?.pause()
-    window.speechSynthesis?.cancel()
-    const speech = new SpeechRecognition()
-    speech.lang = language
-    speech.onresult = event => setValue(event.results[0][0].transcript)
-    speech.onerror = event => {if (event.error !== 'aborted') setError('Could not capture speech. Check microphone access or type below.')}
-    speech.onend = () => setListening(false)
-    recognition.current = speech
-    setError('')
-    try {speech.start();setListening(true)}
-    catch {setError('Could not start the microphone. You can type below.')}
-  }
-
-  function openTab(name) {
-    setTab(name)
-    if (!sheet.current.open) sheet.current.showModal()
-    if ((name === 'Orders' || name === 'Prescriptions') && elderId) {
-      setOrders([])
-      request(async () => setOrders(await api('/orders?elder_id=' + elderId)))
+  function listen(call) {
+    if (active.current !== call) return
+    const capture = new Support()
+    capture.lang = call.language
+    capture.interimResults = false
+    capture.maxAlternatives = 1
+    let transcript = ''
+    let failure = ''
+    capture.onresult = event => {transcript = event.results[0][0].transcript.trim()}
+    capture.onerror = event => {failure = event.error}
+    capture.onend = () => {
+      if (active.current !== call) return
+      if (transcript) {turn(call,transcript);return}
+      if (!failure || failure === 'no-speech') {
+        call.timer = setTimeout(() => listen(call),350)
+        return
+      }
+      setError(['not-allowed','service-not-allowed'].includes(failure) ? 'Allow microphone access, then start the voice assistant again.' : 'Speech recognition stopped. Start the assistant again to retry.')
+      stop()
     }
-    if (name === 'Nearby pharmacies') request(async () => setPharmacies(await api('/users/pharmacies')))
+    call.recognition = capture
+    try {capture.start();setPhase('listening')}
+    catch {setError('Could not start the microphone.');stop()}
   }
 
-  return <div className="workspace">
-    <header className="workspace-head"><Brand/><span className="head-label">Customer app</span><a className="button quiet ml-auto" href="#/pharmacy">Pharmacy desk</a></header>
-    <main className="workspace-grid">
-      <aside className="rail"><button className="button primary w-full" onClick={reset} disabled={busy}><Plus size={18}/> New conversation</button><p className="rail-label">YOUR ACCOUNT</p>
-        <label className="field">Customer profile<select disabled={busy || listening} value={elderId} onChange={event => {reset();setElderId(event.target.value)}}>{!elders.length && <option value="">No profile loaded</option>}{elders.map(x => <option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
-        {tabs.map(([Icon,name]) => <button className="rail-link" key={name} onClick={() => openTab(name)}><Icon size={18}/>{name}</button>)}
+  function begin(entry, requestedLanguage) {
+    if (!elderId || !Support) return
+    stop()
+    setError('')
+    setResult(null)
+    setEntered(true)
+    const call = {id:entry?.id || crypto.randomUUID(),elderId,language:entry?.language || requestedLanguage || language}
+    setLanguage(call.language)
+    current.current = call
+    active.current = call
+    listen(call)
+  }
+
+  return <div className="voice-app">
+    <header className="workspace-head voice-header"><Brand/><a className="button quiet ml-auto" href="#/pharmacy">Pharmacy desk</a></header>
+    {!entered ? <main className="welcome-shell"><section className="welcome"><span className="welcome-icon"><AudioLines size={34}/></span>
+      <h1>Welcome to Sahayak</h1><p>Pick a demo profile and your speaking language to get started.</p>
+      <label className="field">Customer profile<select value={elderId} onChange={event => setElderId(event.target.value)}>{!profiles.length && <option value="">No profile loaded</option>}{profiles.map(profile => <option key={profile.id} value={profile.id}>{profile.name}</option>)}</select></label>
+      <label className="field">Speaking language<select value={language} onChange={event => setLanguage(event.target.value)}>{Object.entries(languages).map(([code,[label]]) => <option value={code} key={code}>{label}</option>)}</select></label>
+      <button className="button primary" disabled={!elderId || !Support} onClick={() => begin(null)}><Mic size={19}/> Enter voice assistant</button>
+      {!Support && <p className="error">This browser does not support speech recognition.</p>}{error && <p role="alert" className="error">{error}</p>}
+    </section></main> : <main className="voice-layout">
+      <aside className={'call-history '+ (showHistory ? 'is-open' : '')}><button className="button quiet w-full" onClick={() => begin(null)}><Plus size={18}/> New conversation</button>
+        <h2><History size={16}/> Conversation history</h2>
+        {history.length === 0 && <p>No conversations yet.</p>}
+        {history.map(entry => <button className={entry.id === current.current?.id ? 'selected' : ''} key={entry.id} onClick={() => {begin(entry);setShowHistory(false)}}><span>{entry.title}</span><small>{new Date(entry.time).toLocaleDateString()}</small></button>)}
+        <div className="history-profile"><strong>{elder?.name}</strong><button onClick={() => {stop();setEntered(false)}}>Switch demo profile</button></div>
       </aside>
-      <section className="voice panel">
-        <div className="section-head"><div><p className="eyebrow">CUSTOMER APP</p><h1>Voice assistant</h1></div><button className="button quiet" onClick={() => openTab('Menu')}><Grid2X2 size={18}/> Tools</button></div>
-        <div className="voice-stage"><div className={'voice-orb ' + (listening ? 'listening' : '')}><AudioLines size={48}/></div><h2>{listening ? 'Listening…' : busy ? 'One moment…' : active ? 'Conversation open' : 'How can I help?'}</h2><p>{listening ? 'Speak your request clearly.' : 'Ask about a medicine or request a refill.'}</p>
-        <div className="voice-controls">
-          <button className="button quiet" disabled={!lastReply.current || busy || listening} onClick={() => speak(lastReply.current,true)}><RotateCcw size={17}/> Replay</button>
-          <button className="button primary" disabled={!elderId || busy || !!address} onClick={mic}><Mic size={19}/> {listening ? 'Stop listening' : 'Speak'}</button>
-          <button className="button quiet" disabled={!elderId || busy || listening} onClick={active ? () => {session.current=null;player.current?.pause();window.speechSynthesis?.cancel();setActive(false);setLocationNeeded(false);setAddress('')} : start}>{active ? <><PhoneOff size={17}/> End</> : 'Start call'}</button>
-        </div></div>
-        <div className="conversation" aria-label="Conversation" aria-live="polite">
-          {messages.map((m,index) => <div key={index} className={'message ' + (m.role === 'You' ? 'user-message' : '')}><strong>{m.role}</strong><p>{m.text}</p></div>)}
-          {comparison && <div className="message"><strong>Pharmacy quotes</strong>{comparison.quotes.map(q => <p key={q.pharmacy_id}>{q.pharmacy_name} · {money.format(q.total_inr)}</p>)}</div>}
-          {locationNeeded && <button className="button quiet" disabled={busy} onClick={() => request(async () => {
-            if (!navigator.geolocation) throw new Error('Location access is unavailable in this browser.')
-            const {coords} = await new Promise((resolve,reject) => navigator.geolocation.getCurrentPosition(resolve,() => reject(new Error('Could not access your location.')), {timeout:10000}))
-            apply(await api('/voice/location',{...payload(),latitude:coords.latitude,longitude:coords.longitude}))
-          })}><MapPin size={17}/> Share location</button>}
-          {address && <div className="message"><strong>Delivery address</strong><p>{address}</p><button className="button quiet" disabled={busy || listening} onClick={() => send('Yes',true)}>Confirm address and place order</button></div>}
-          {order && <div className="message order-summary"><strong>{order.order_number} · {statusLabel(order.status)}</strong>{order.items.map(item => <p key={item.id}>{item.medicine_name} × {item.quantity}</p>)}<p>Total {money.format(order.total_amount_inr)}</p>
-          {!address && !locationNeeded && order.status === 'DRAFT' && order.items.length > 0 && <button className="button primary" disabled={busy || listening} onClick={() => request(async () => setOrder(await api('/orders/' + order.id + '/confirm',{actor_type:'ELDER',actor_id:elderId,confirmed_via_ui:true})))}>Confirm and place order</button>}</div>}
-          {error && <p className="error" role="alert">{error}</p>}<div ref={bottom}/>
+      <section className="speaking-room">
+        <div className="room-top"><button className="button quiet history-toggle" aria-expanded={showHistory} onClick={() => setShowHistory(value => !value)}><History size={17}/> History</button><span>{languages[language][0]}</span></div>
+        <div className="voice-center">
+          <div className={'sound-bubble '+phase} aria-hidden="true"><div className="bubble-ring"/><div className="bubble-ring"/><div className="bubble-ring"/><div className="bubble-core">{[0,1,2,3,4,5,6].map(index => <i key={index} style={{'--bar':index}}/>)}</div></div>
+          <h1 aria-live="polite">{({idle:'Voice assistant',listening:'Listening',thinking:'One moment',speaking:'Sahayak is speaking'})[phase]}</h1>
+          <p>{phase === 'idle' ? 'Start speaking to continue.' : 'Ask about your medicines, order a refill, or track your delivery.'}</p>
+          <div className="room-controls">{phase === 'idle' ? <button className="button primary" onClick={() => begin(current.current)}><Mic size={19}/> Start listening</button> : <button className="button quiet" onClick={() => stop()}><PhoneOff size={17}/> End conversation</button>}</div>
+          {error && <p className="error" role="alert">{error}</p>}
         </div>
-        <form className="composer" onSubmit={event => {event.preventDefault();send(value)}}><input aria-label="Your message" disabled={!!address} placeholder={address ? 'Review the delivery address above' : 'Type your medicine request…'} value={value} onChange={event => setValue(event.target.value)}/><button className="button primary" aria-label="Send message" disabled={!value.trim() || !elderId || busy || listening || !!address}><ArrowUp size={20}/></button></form>
+        {result?.ui_action === 'SHOW_TRACKING' ? <Tracking key={result.order?.id || 'empty'} order={result.order} session={current.current?.id}/> :
+          result?.ui_action === 'HIGHLIGHT_PILLBOX' ? <section className="voice-result"><div className="result-label"><Clock3 size={18}/> Home medicine box</div><p>{result.readback_text}</p></section> :
+          result?.order && <section className="voice-result"><div className="result-label">Order {result.order.order_number}</div><h2>{statusLabel(result.order.status)}</h2>
+          {result.order.items.map(item => <p key={item.id}>{item.medicine_name} × {item.quantity}</p>)}<strong>{money.format(result.order.total_amount_inr)}</strong>{result.location_address && <p>{result.location_address}</p>}</section>}
       </section>
-    </main>
-    <dialog ref={sheet} className="sheet"><div className="section-head"><h2>{tab === 'Menu' ? 'Customer tools' : tab}</h2><button className="button quiet" onClick={() => sheet.current.close()}>Close</button></div>
-      {tab === 'Menu' && tabs.map(([Icon,name]) => <button className="rail-link" key={name} onClick={() => openTab(name)}><Icon size={18}/>{name}</button>)}
-      {tab === 'Settings' && <label className="field">Conversation language<select disabled={busy || listening} value={language} onChange={event => setLanguage(event.target.value)}><option value="en-IN">English</option><option value="hi-IN">हिंदी</option><option value="mr-IN">मराठी</option></select></label>}
-      {tab === 'Medicine box' && (elder?.usual_medicines.length ? elder.usual_medicines.map(m => <div className="sheet-row" key={m.id}><strong>{m.medicine_name}</strong><span>{m.remaining_tablets} remaining</span></div>) : <p>No usual medicines are recorded.</p>)}
-      {tab === 'Nearby pharmacies' && pharmacies.map(p => <div className="sheet-row" key={p.id}><div><strong>{p.name}</strong><p>{p.address}</p></div><span>{p.distance_km} km</span></div>)}
-      {(tab === 'Orders' || tab === 'Prescriptions') && (() => {
-        const list = tab === 'Prescriptions' ? orders.filter(o => o.requires_prescription) : orders
-        return list.length ? list.map(o => <div className="sheet-row" key={o.id}><div><strong>{o.order_number}</strong><p>{o.items.map(i => i.medicine_name).join(', ')}</p></div><span>{tab === 'Prescriptions' && o.prescription_verified ? 'Verified' : statusLabel(o.status)}</span></div>) : !busy && <p>No records yet.</p>
-      })()}
-      {busy && <p role="status">Loading…</p>}{error && <p className="error" role="alert">{error}</p>}
-    </dialog>
+    </main>}
   </div>
 }

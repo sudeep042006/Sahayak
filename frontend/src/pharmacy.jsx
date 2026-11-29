@@ -17,6 +17,7 @@ export function Pharmacy({Brand}) {
   const [filter,setFilter] = useState('')
   const [quotes,setQuotes] = useState(null)
   const [selected,setSelected] = useState(null)
+  const [captainLink,setCaptainLink] = useState('')
   const [verified,setVerified] = useState(false)
   const [busy,setBusy] = useState(false)
   const [catalogBusy,setCatalogBusy] = useState(false)
@@ -75,6 +76,7 @@ export function Pharmacy({Brand}) {
     setQuotes(null)
   }
   function openOrder(order) {
+    setCaptainLink('')
     setSelected(order)
     setVerified(order.prescription_verified)
     dialog.current.showModal()
@@ -93,6 +95,15 @@ export function Pharmacy({Brand}) {
     setError('')
     try {setOrders(await api('/orders?pharmacy_id=' + pharmacyId))}
     catch (err) {setError(err.message)}
+    finally {setBusy(false)}
+  }
+  async function createCaptainLink() {
+    setBusy(true)
+    setError('')
+    try {
+      const result = await api('/tracking/orders/' + selected.id + '/captain-link',{pharmacy_id:Number(pharmacyId)})
+      setCaptainLink(location.origin + location.pathname + '#/captain/' + result.token)
+    } catch (err) {setError(err.message)}
     finally {setBusy(false)}
   }
   async function advance() {
@@ -137,6 +148,9 @@ export function Pharmacy({Brand}) {
       {selected && <><p className="status">{statusLabel(selected.status)}</p>{selected.items.map(i => <div className="sheet-row" key={i.id}><strong>{i.medicine_name} × {i.quantity}</strong><span>{money.format(i.line_total_inr)}</span></div>)}
       {selected.status === 'CHANGES_PROPOSED' && <p>Waiting for customer approval of the proposed change.</p>}
       {selected.requires_prescription && ['PLACED','UNDER_REVIEW','APPROVED'].includes(selected.status) && <label className="check"><input type="checkbox" checked={verified} onChange={event => setVerified(event.target.checked)}/> I have verified the prescription.</label>}
+      {selected.status === 'OUT_FOR_DELIVERY' && <div className="captain-link">
+        {captainLink ? <label className="field">Send this link to the captain<input readOnly value={captainLink} onFocus={event => event.currentTarget.select()}/></label> : <button className="button quiet" disabled={busy} onClick={createCaptainLink}>Create captain link</button>}
+      </div>}
       {actions[selected.status] && <button className="button primary mt-4" disabled={busy || (actions[selected.status] === 'accept' && selected.requires_prescription && !verified)} onClick={advance}>{labels[selected.status]}</button>}</>}
       {error && <p className="error" role="alert">{error}</p>}
     </dialog>

@@ -570,7 +570,8 @@ def test_multi_pharmacy_seeding_and_five_state_call_flow(client: TestClient, mon
     d4b = loc_resp.json()
     assert d4b["ui_action"] == "SHOW_ADDRESS_CONFIRM"
     assert d4b["location_address"] == "Wardha Road, Jamtha, Nagpur"
-    assert "Is this your location sir?" in d4b["readback_text"]
+    assert "Total 227 rupees" in d4b["readback_text"]
+    assert "Say yes to place this order" in d4b["readback_text"]
 
     # Step 5: User says "yes" -> locks order at lowest pharmacy, assigns Captain Rajesh, hang_up=True
     s5 = client.post(
@@ -589,7 +590,7 @@ def test_multi_pharmacy_seeding_and_five_state_call_flow(client: TestClient, mon
     assert d5["hang_up"] is True
     assert d5["delivery_captain"] == "Captain Rajesh"
     assert d5["eta_minutes"] is not None and d5["eta_minutes"] >= 8
-    assert "captain rajesh is on the way" in d5["readback_text"].lower()
+    assert "with the pharmacy for review" in d5["readback_text"]
     assert d5["order"]["status"] == "PLACED"
     assert d5["order"]["delivery_captain"] == "Captain Rajesh"
     assert d5["order"]["eta_minutes"] is not None and d5["order"]["eta_minutes"] >= 8

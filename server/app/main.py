@@ -2,6 +2,7 @@
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.responses import FileResponse
@@ -14,6 +15,7 @@ from app.modules.catalog.router import router as catalog_router
 from app.modules.orders.router import router as orders_router
 from app.modules.users.router import router as users_router
 from app.modules.voice.controller import LIVE_STATUS, SIMULATION_STATUS
+from app.modules.voice.tracking import router as tracking_router
 from app.modules.voice.router import router as voice_router
 from app.seed.seeder import seed_database
 
@@ -40,6 +42,7 @@ def create_app() -> FastAPI:
     application.include_router(catalog_router)
     application.include_router(orders_router)
     application.include_router(voice_router)
+    application.include_router(tracking_router)
 
     @application.get("/api/health", tags=["health"])
     def health_check() -> dict[str, object]:
@@ -71,9 +74,14 @@ def create_app() -> FastAPI:
         name="static",
     )
 
+    frontend = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+    built = (frontend / "index.html").is_file() and (frontend / "assets").is_dir()
+    if built:
+        application.mount("/assets", StaticFiles(directory=frontend / "assets"), name="frontend-assets")
+
     @application.get("/", include_in_schema=False)
     def serve_static_index() -> FileResponse:
-        return FileResponse(STATIC_DIR / "index.html")
+        return FileResponse((frontend if built else STATIC_DIR) / "index.html")
 
     return application
 
@@ -83,4 +91,3 @@ app = create_app()
 
 if __name__ == "__main__":
     uvicorn.run("app.main:app", host=settings.HOST, port=settings.PORT, reload=False)
-
