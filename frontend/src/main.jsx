@@ -2,6 +2,7 @@ import React, {useEffect, useState} from 'react'
 import {createRoot} from 'react-dom/client'
 import './app.css'
 import {ToastProvider} from './components/ui'
+import {JudgeGuideModal} from './components/JudgeGuideModal'
 import {Access} from './auth'
 import {CustomerApp} from './customer/CustomerApp'
 import {PharmacyApp} from './pharmacy/PharmacyApp'
@@ -106,4 +107,4 @@ function App() {
   return <div className="not-found"><h1>Page not found</h1><p>The page you requested does not exist.</p><button className="btn btn-primary" onClick={() => navigate('/')}>Return home</button></div>
 }
 
-createRoot(document.getElementById('root')).render(<ToastProvider><App/></ToastProvider>)
+createRoot(document.getElementById('root')).render(<ToastProvider><JudgeGuideModal/><App/></ToastProvider>)

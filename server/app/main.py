@@ -89,8 +89,9 @@ def create_app() -> FastAPI:
 
     frontend = Path(__file__).resolve().parents[2] / "frontend" / "dist"
     built = (frontend / "index.html").is_file() and (frontend / "assets").is_dir()
-    if built:
-        application.mount("/assets", StaticFiles(directory=frontend / "assets"), name="frontend-assets")
+    assets_dir = (frontend / "assets") if built else (STATIC_DIR / "assets")
+    if assets_dir.is_dir():
+        application.mount("/assets", StaticFiles(directory=assets_dir), name="frontend-assets")
 
     @application.get("/", include_in_schema=False)
     def serve_static_index() -> FileResponse:

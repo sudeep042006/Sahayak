@@ -6,7 +6,7 @@ import {Markdown} from '../components/Markdown'
 import {VoiceOrb} from '../components/VoiceOrb'
 import {LANGUAGES, t} from '../i18n'
 import {navigate} from '../router'
-import {clearSession, getPrefs, getSession, setPrefs} from '../session'
+import {clearSession, getPrefs, getSession, setPrefs, uuid} from '../session'
 import {useRealtime, publishLocal} from '../transport'
 import {addMessage, conversationPreview, deleteConversation, ensureConversation, getConversation, groupConversations, listConversations, patchConversation} from './conversations'
 import {PanelHost} from './panels'
@@ -392,7 +392,7 @@ export function CustomerApp({conversationId}) {
   }, [])
   useEffect(() => {
     if (!conversations.length) {
-      const id = crypto.randomUUID()
+      const id = uuid()
       ensureConversation(id, 'New conversation', session?.language || 'en-IN')
       setActiveId(id)
     } else if (!activeId || !conversations.some(item => item.id === activeId)) {
@@ -483,9 +483,9 @@ export function CustomerApp({conversationId}) {
         setPanelResult({type: 'MedicineSearchPanel', title: 'Medicine details & nearby prices', payload: {code, query: result.search_query}})
       } else if (result.ui_action === 'SHOW_DRAFT' || result.ui_action === 'SHOW_ADDRESS_CONFIRM' || result.requires_ui_confirmation) {
         if (result.order?.status === 'DRAFT') {
-          const idempotencyKey = sessionStorage.getItem(`sahayak:idem:${result.order.id}`) || crypto.randomUUID()
+          const idempotencyKey = sessionStorage.getItem(`sahayak:idem:${result.order.id}`) || uuid()
           sessionStorage.setItem(`sahayak:idem:${result.order.id}`, idempotencyKey)
-          setPending({orderId: result.order.id, actionId: crypto.randomUUID(), idempotencyKey, expiresAt: new Date(Date.now() + 120000).toISOString()})
+          setPending({orderId: result.order.id, actionId: uuid(), idempotencyKey, expiresAt: new Date(Date.now() + 120000).toISOString()})
           setPanelResult({type: 'OrderPreviewPanel', title: 'Review your order', payload: {order: result.order}})
         } else if (result.order) {
           setPanelResult({type: 'OrderTrackingPanel', title: 'Order tracking', payload: {orderId: result.order.id}})
@@ -608,9 +608,9 @@ export function CustomerApp({conversationId}) {
         items: [{medicine_identifier: selection.medicine.code, quantity: 1}],
         notes: `Prepared from pharmacy comparison: ${selection.quote.pharmacy_name}`,
       })
-      const idempotencyKey = crypto.randomUUID()
+      const idempotencyKey = uuid()
       sessionStorage.setItem(`sahayak:idem:${draft.id}`, idempotencyKey)
-      setPending({orderId: draft.id, actionId: crypto.randomUUID(), idempotencyKey, expiresAt: new Date(Date.now() + 120000).toISOString()})
+      setPending({orderId: draft.id, actionId: uuid(), idempotencyKey, expiresAt: new Date(Date.now() + 120000).toISOString()})
       setPanelResult({type: 'OrderPreviewPanel', title: 'Review your order', payload: {order: draft}})
       addTranscript({role: 'assistant', text: `A draft for ${selection.medicine.name} is ready for your review.`})
     } catch (err) { toast(errorMessage(err), 'error') }
@@ -647,7 +647,7 @@ export function CustomerApp({conversationId}) {
   function onAttachFiles(files) {
     const next = Array.from(files || []).filter(file => file.type === 'image/png' || file.type === 'image/jpeg')
     if (!next.length) { toast('Choose a PNG or JPEG prescription image under 3 MB.', 'error'); return }
-    setAttachments(current => [...current, ...next.map(file => ({id: crypto.randomUUID(), name: file.name, type: file.type, url: URL.createObjectURL(file), file}))])
+    setAttachments(current => [...current, ...next.map(file => ({id: uuid(), name: file.name, type: file.type, url: URL.createObjectURL(file), file}))])
   }
 
   function removeAttachment(id) {
@@ -704,7 +704,7 @@ export function CustomerApp({conversationId}) {
   }
   function newConversation() {
     voice.end()
-    const id = crypto.randomUUID()
+    const id = uuid()
     ensureConversation(id, 'New conversation', getPrefs().language)
     setActiveId(id)
     setStarted(false)
@@ -815,7 +815,7 @@ export function CustomerApp({conversationId}) {
       </div>}
 
       <main className="voice-stage" ref={stageRef}>
-        <div className="voice-strip glass-elevated">
+        <div className={`voice-strip glass-elevated ${started ? 'is-live' : 'is-idle'}`}>
           <div className="voice-strip-left">
             <VoiceOrb compact phase={voice.phase} reducedMotion={prefs.reducedMotion} level={voice.micLevel} speakerLevel={voice.speakerLevel}/>
             <div>

@@ -3,7 +3,7 @@ import React, {useEffect, useMemo, useState} from 'react'
 import {AlertTriangle, ArrowRight, BadgeCheck, Bell, Boxes, CalendarClock, Check, ChevronRight, ClipboardCheck, Clock3, FileText, Filter, History, MapPin, PackageCheck, Pencil, Pill, Plus, RefreshCw, Search, Settings2, ShieldAlert, Store, Trash2, TrendingUp, Truck, UserRound, UsersRound, Wallet, X} from 'lucide-react'
 import {apiGet, apiPatch, apiPost, errorMessage, formatDate, formatTime, money, moneyExact, statusLabel} from '../api'
 import {Button, ConfirmDialog, DataTable, DemoTag, EmptyState, ErrorState, Field, IconButton, LoadingState, Modal, Paginator, Select, Sparkline, StatusPill, useAsync, useDebounced, useToast} from '../components/ui'
-import {getPrefs, setPrefs} from '../session'
+import {getPrefs, setPrefs, uuid} from '../session'
 import {publishLocal} from '../transport'
 
 const PAGE_TITLES = {
@@ -30,7 +30,7 @@ function useAction(toast, onDone) {
     if (!confirm) return
     setBusy(true)
     try {
-      const options = {idempotencyKey: confirm.idempotencyKey || crypto.randomUUID()}
+      const options = {idempotencyKey: confirm.idempotencyKey || uuid()}
       const result = confirm.execute
         ? await confirm.execute()
         : await apiPost(confirm.endpoint, confirm.body, options)
@@ -295,7 +295,7 @@ export function Prescriptions({pid, revision, refresh, selectedId, onSelect}) {
     if (!confirm) return
     setBusy(true)
     try {
-      await apiPost(`/ops/prescriptions/${confirm.id}/review`, confirm.body, {idempotencyKey: crypto.randomUUID()})
+      await apiPost(`/ops/prescriptions/${confirm.id}/review`, confirm.body, {idempotencyKey: uuid()})
       publishLocal('prescription.reviewed', {message: `${confirm.body.status.toLowerCase().replace('_', ' ')} prescription recorded.`, status: confirm.body.status}, {role: 'PHARMACIST', pharmacy_id: pid, elder_id: selected?.elder_id})
       toast('Prescription decision recorded.')
       setConfirm(null); refresh()
@@ -565,7 +565,7 @@ export function Suppliers({pid, revision, refresh}) {
       endpoint: form.id ? `/ops/suppliers/${form.id}` : `/ops/pharmacies/${pid}/suppliers`,
       method: form.id ? 'PATCH' : 'POST', body: {name: form.name, contact_person: form.contact_person || null, phone: form.phone || null, email: form.email || null, city: form.city || null, lead_days: Number(form.lead_days), payment_terms: form.payment_terms || null, notes: form.notes || null},
       details: [`Name: ${form.name}`, `Lead time: ${form.lead_days} day(s)`], success: 'Supplier saved.',
-      execute: form.id ? () => apiPatch(`/ops/suppliers/${form.id}`, {name: form.name, contact_person: form.contact_person || null, phone: form.phone || null, email: form.email || null, city: form.city || null, lead_days: Number(form.lead_days), payment_terms: form.payment_terms || null, notes: form.notes || null}, {idempotencyKey: crypto.randomUUID()}) : null,
+      execute: form.id ? () => apiPatch(`/ops/suppliers/${form.id}`, {name: form.name, contact_person: form.contact_person || null, phone: form.phone || null, email: form.email || null, city: form.city || null, lead_days: Number(form.lead_days), payment_terms: form.payment_terms || null, notes: form.notes || null}, {idempotencyKey: uuid()}) : null,
     })}>Continue to confirmation</Button></>}>
       <div className="form-grid">
         <Field label="Supplier name" className="wide"><input required minLength={2} value={form.name} onChange={event => setForm({...form, name: event.target.value})}/></Field>

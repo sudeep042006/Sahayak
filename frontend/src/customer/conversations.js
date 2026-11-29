@@ -1,4 +1,4 @@
-import {getSession} from '../session'
+import {getSession, uuid} from '../session'
 // Device-scoped conversation history. Messages are local to one browser and one conversation.
 const key = () => 'sahayak:conversations:v2:'+getSession()?.userId
 
@@ -43,7 +43,7 @@ export function patchConversation(id, patch) {
 export function addMessage(id, message) {
   const conversation = getConversation(id)
   if (!conversation) return null
-  return patchConversation(id, {messages: [...conversation.messages, {id: crypto.randomUUID(), at: new Date().toISOString(), ...message}]})
+  return patchConversation(id, {messages: [...conversation.messages, {id: uuid(), at: new Date().toISOString(), ...message}]})
 }
 
 export function deleteConversation(id) {

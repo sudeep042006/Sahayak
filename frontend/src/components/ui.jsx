@@ -2,7 +2,7 @@ import React, {createContext, useCallback, useContext, useEffect, useMemo, useRe
 import {AlertTriangle, AudioLines, Check, ChevronDown, ChevronLeft, ChevronRight, CircleAlert, Info, LoaderCircle, RefreshCw, X} from 'lucide-react'
 import {apiGet, errorMessage} from '../api'
 import {LANGUAGES, t} from '../i18n'
-import {applyPrefs, getPrefs, setPrefs} from '../session'
+import {applyPrefs, getPrefs, setPrefs, uuid} from '../session'
 
 export function Brand({compact = false, onClick}) {
   const inner = <>
@@ -217,7 +217,7 @@ const ToastContext = createContext(() => {})
 export function ToastProvider({children}) {
   const [toasts, setToasts] = useState([])
   const push = useCallback((message, tone = 'info') => {
-    const id = crypto.randomUUID()
+    const id = uuid()
     setToasts(list => [...list.slice(-3), {id, message, tone}])
     setTimeout(() => setToasts(list => list.filter(item => item.id !== id)), 4200)
   }, [])

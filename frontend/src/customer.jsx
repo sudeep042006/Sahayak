@@ -2,6 +2,7 @@ import {Waves} from './site'
 import React, {useEffect, useRef, useState} from 'react'
 import {AudioLines, Clock3, History, MapPin, Mic, PhoneOff, Plus} from 'lucide-react'
 import {api, money, statusLabel} from './api'
+import {uuid} from './session'
 
 const languages = {
   'bn-IN':['বাংলা',/bengali|bangla|বাংলা/i,'আমি বাংলায় কথা বলব।'],
@@ -187,7 +188,7 @@ export function Customer({Brand}) {
     setError('')
     setResult(null)
     setEntered(true)
-    const call = {id:entry?.id || crypto.randomUUID(),elderId,language:entry?.language || requestedLanguage || language}
+    const call = {id:entry?.id || uuid(),elderId,language:entry?.language || requestedLanguage || language}
     setLanguage(call.language)
     current.current = call
     active.current = call

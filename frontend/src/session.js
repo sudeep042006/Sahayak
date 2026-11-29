@@ -5,6 +5,23 @@ const DEFAULT_SESSION_MS = 1000 * 60 * 60 * 8
 
 export const ROLE = { CUSTOMER: 'CUSTOMER', PHARMACIST: 'PHARMACIST' }
 
+export function uuid() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID()
+  }
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    const bytes = crypto.getRandomValues(new Uint8Array(16))
+    bytes[6] = (bytes[6] & 0x0f) | 0x40
+    bytes[8] = (bytes[8] & 0x3f) | 0x80
+    const hex = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('')
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {
+    const r = (Math.random() * 16) | 0
+    return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16)
+  })
+}
+
 function read(key, fallback) {
   try {
     const raw = localStorage.getItem(key)
@@ -31,7 +48,12 @@ export function getSession() {
 }
 
 export async function startSession(details) {
-  const response=await fetch('/api/session/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({role:details.role===ROLE.CUSTOMER?'USER':'PHARMACY',profile_id:Number(details.userId)})})
+  const payload = JSON.stringify({role:details.role===ROLE.CUSTOMER?'USER':'PHARMACY',profile_id:Number(details.userId)})
+  let response = await fetch('/api/session/login',{method:'POST',headers:{'Content-Type':'application/json'},body:payload})
+  if (response.status === 409) {
+    await fetch('/api/session/logout', {method: 'POST'})
+    response = await fetch('/api/session/login',{method:'POST',headers:{'Content-Type':'application/json'},body:payload})
+  }
   if(!response.ok)throw Error(response.status===409?'Sign out of the current workspace first.':'Could not start the demo session.')
   const server=await response.json()
   sessionStorage.setItem('profile-'+server.role,String(server.profile_id))
@@ -40,7 +62,7 @@ export async function startSession(details) {
     userId: String(details.userId),
     role: details.role,
     pharmacyId: details.pharmacyId ? String(details.pharmacyId) : null,
-    sessionId: details.sessionId || crypto.randomUUID(),
+    sessionId: details.sessionId || uuid(),
     expiresAt,
     name: details.name || '',
     language: details.language || 'en-IN',

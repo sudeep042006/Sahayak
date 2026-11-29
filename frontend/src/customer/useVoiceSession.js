@@ -386,7 +386,11 @@ export function useVoiceSession({conversationId, elderId, language, onMessage, o
   handleTurnRef.current = handleTurn
 
   const setupMicrophone = useCallback(async () => {
-    if (!navigator.mediaDevices?.getUserMedia) throw new Error('Microphone capture is not available in this browser.')
+    if (!navigator.mediaDevices?.getUserMedia) {
+      throw new Error(window.isSecureContext === false
+        ? 'Browser blocked microphone on HTTP. On Android Chrome, open chrome://flags/#unsafely-treat-insecure-origin-as-secure, add this URL, and relaunch — or use HTTPS / adb reverse.'
+        : 'Microphone capture is not available in this browser.')
+    }
     const media = await navigator.mediaDevices.getUserMedia({
       audio: {echoCancellation: true, noiseSuppression: true, autoGainControl: true},
     })
@@ -395,8 +399,9 @@ export function useVoiceSession({conversationId, elderId, language, onMessage, o
     try {
       const AudioCtx = window.AudioContext || window.webkitAudioContext
       if (!AudioCtx) return
-      const ctx = new AudioCtx()
+      const ctx = audioContext.current && audioContext.current.state !== 'closed' ? audioContext.current : new AudioCtx()
       audioContext.current = ctx
+      if (ctx.state === 'suspended') await ctx.resume().catch(() => {})
       const source = ctx.createMediaStreamSource(media)
       const analyser = ctx.createAnalyser()
       analyser.fftSize = 512
