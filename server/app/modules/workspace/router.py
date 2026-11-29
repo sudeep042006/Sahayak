@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 from app.config.database import get_db
@@ -117,3 +118,54 @@ def collect(pid: int, oid: int, db: Session = Depends(get_db)):
         db.add(Receipt(order_id=oid, amount=order.total_amount_inr, method=order.payment_method.value))
         db.commit()
     return {"saved": True}
+
+
+class AssistantQuery(BaseModel):
+    question: str = Field(min_length=1,max_length=800)
+    page: str = Field(default="Overview",max_length=64)
+
+
+@router.post("/pharmacy/{pid}/assistant")
+async def assistant(pid: int, body: AssistantQuery, db: Session = Depends(get_db)):
+    """Retrieve a scoped operational view. Procurement proposals require review."""
+    from app.config.settings import settings
+    from app.modules.voice.controller import _effective_openrouter_key
+    import httpx
+    import json
+    get_pharmacy_or_404(db,pid)
+    question = body.question.casefold()
+    if any(word in question for word in ("purchase","procure","reorder")):
+        tool = "prepare_reorder"
+    elif any(word in question for word in ("stock","inventory")):
+        tool = "low_stock"
+    elif any(word in question for word in ("order","prescription","pending")):
+        tool = "order_queue"
+    elif any(word in question for word in ("payment","sales","revenue")):
+        tool = "sales"
+    else:
+        tool = None
+        key = _effective_openrouter_key()
+        if key:
+            try:
+                async with httpx.AsyncClient(timeout=5) as client:
+                    response = await client.post(settings.OPENROUTER_BASE_URL.rstrip("/")+"/chat/completions",
+                        headers={"Authorization": "Bearer "+key},json={"model":settings.OPENROUTER_MODEL,"temperature":0,"max_tokens":15,
+                        "messages":[{"role":"system","content":"Select exactly one read-only tool: low_stock, prepare_reorder, order_queue, sales, help. Return only its name."},
+                        {"role":"user","content":json.dumps({"page":body.page,"question":body.question})}]})
+                    if response.is_success:
+                        tool=response.json()["choices"][0]["message"]["content"].strip()
+            except (httpx.HTTPError, KeyError, IndexError, ValueError, AttributeError):
+                pass
+    if tool in ("low_stock","prepare_reorder"):
+        from app.modules.catalog.model import MedicineCatalog
+        rows = db.execute(select(Stock,MedicineCatalog.name).join(MedicineCatalog,MedicineCatalog.code==Stock.code)
+            .where(Stock.pharmacy_id==pid, Stock.packs<20).order_by(Stock.packs,Stock.code).limit(12))
+        return {"view":"Procurement" if tool=="prepare_reorder" else "Stock","message":"Stock below the demo reorder level of 20 packs.",
+                "items":[{"label":name,"detail":f"{stock.packs} packs on hand","code":stock.code,"suggested":40-stock.packs} for stock,name in rows]}
+    if tool=="order_queue":
+        rows = db.scalars(select(Order).where(Order.pharmacy_id==pid,Order.status.in_([OrderStatus.PLACED,OrderStatus.UNDER_REVIEW])).order_by(Order.id.desc()).limit(12))
+        return {"view":"Orders","message":"Orders awaiting pharmacy review.","items":[{"label":o.order_number,"detail":o.status.value} for o in rows]}
+    if tool=="sales":
+        rows=list(db.scalars(select(Receipt).join(Order).where(Order.pharmacy_id==pid)))
+        return {"view":"Payments","message":f"{len(rows)} collections recorded.","items":[{"label":"Total collected","detail":f"₹{sum(r.amount for r in rows):.2f}"}]}
+    return {"view":None,"message":"Ask about low stock, a reorder proposal, pending orders or collected payments.","items":[]}

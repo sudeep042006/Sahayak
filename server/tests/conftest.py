@@ -19,7 +19,7 @@ from app.seed.seeder import seed_database  # noqa: E402
 
 
 @pytest.fixture()
-def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request):
     """Create a TestClient backed by an isolated temporary SQLite file with seeded data."""
     db_file = tmp_path / "test_sahayak.db"
     test_engine = create_engine(
@@ -50,6 +50,11 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             db.close()
 
     app.dependency_overrides[db_config.get_db] = override_get_db
+    # Existing service tests exercise multiple actors in a single scenario.
+    # Session integration tests exercise the real policy with a cookie jar.
+    if request.module.__name__.split(".")[-1] in {"test_sahayak", "test_workspace", "test_hands_free"}:
+        from app.modules.workspace.session import guard
+        app.dependency_overrides[guard] = lambda: None
 
     db_config.Base.metadata.create_all(bind=test_engine)
     with TestingSessionLocal() as db:

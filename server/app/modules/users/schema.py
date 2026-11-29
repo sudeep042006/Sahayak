@@ -84,3 +84,7 @@ class QuickRegisterIn(BaseModel):
     preferred_language: str = Field(default="mr-IN")
     license_number: str | None = None
     pharmacist_name: str | None = None
+    address: str | None = Field(default=None, max_length=300)
+    email: str | None = Field(default=None, max_length=200)
+    registration_number: str | None = Field(default=None,max_length=100)
+    operating_hours: str | None = Field(default=None,max_length=100)

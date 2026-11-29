@@ -21,7 +21,7 @@ from app.modules.users import controller as users_controller
 from app.modules.voice.model import VoiceCallSession, VoiceTurnLog
 from app.modules.voice.schema import BlockedMedicineNotice, VoiceTurnOut
 from app.modules.voice.tracking import current_position
-from app.modules.workspace.model import PendingBoxChange
+from app.modules.workspace.model import PendingBoxChange, SearchContext
 from app.modules.workspace.schema import MedicineChange
 from app.modules.workspace.controller import change_medicine
 
@@ -94,6 +94,31 @@ def workspace_turn(db, session, elder, text, language):
         action = "Remove"
     elif normalized.startswith("add ") and "box" in normalized:
         action = "Add"
+    context = db.get(SearchContext,session.session_id)
+    if context and re.fullmatch(r"(which (one )?is (the )?(cheapest|nearest)|show (the )?(cheapest|nearest)( one)?|order (one|two|three|[0-9]+) (strips?|packs?) from there)",normalized):
+        med = catalog_controller.get_medicine_or_404(db,context.medicine_code)
+        quantities={"one":1,"two":2,"three":3}
+        if normalized.startswith("order"):
+            number=normalized.split()[1]
+            quantity=quantities[number] if number in quantities else int(number)
+            if not 1<=quantity<=20:
+                return reply("Choose a quantity between 1 and 20 packs.", "CLARIFY")
+            from app.modules.orders.schema import OrderCreateDraftIn, OrderItemIn
+            draft=orders_controller.create_draft_order(db,OrderCreateDraftIn(elder_id=elder.id,
+                items=[OrderItemIn(medicine_identifier=med.code,quantity=quantity)]),source_channel="VOICE")
+            session.order_id=draft.id
+            session.selected_pharmacy_id=context.pharmacy_id
+            session.call_state=STATE_4_LOCATION
+            session.resolved_address=elder.address
+            session.awaiting_address_confirm=True
+            quotes=_compare_order_across_pharmacies(db,draft)
+            return reply(_purchase_prompt(language,elder.address,draft,quotes,context.pharmacy_id),"CONFIRM_ADDRESS",
+                         ui_action="SHOW_ADDRESS_CONFIRM",order=draft,comparison=quotes,location_address=elder.address)
+        quotes=catalog_controller.compare_pharmacy_prices(db,[(med.code,1)])
+        choice=min(quotes.quotes,key=lambda q:q.distance_km) if "nearest" in normalized else quotes.quotes[0]
+        context.pharmacy_id=choice.pharmacy_id
+        return reply(f"{choice.pharmacy_name}, {choice.distance_km} kilometres away. {choice.total_inr:g} rupees per pack.",
+                     "PRICE_SEARCH",comparison=quotes,ui_action="SHOW_COMPARISON")
     price_query = re.search(r"\b(price|available|availability|cheapest|nearby)\b|कीमत|किंमत|விலை", normalized)
     if not action and not price_query:
         return None
@@ -103,6 +128,10 @@ def workspace_turn(db, session, elder, text, language):
     med = meds[0]
     if price_query and not action:
         quotes = catalog_controller.compare_pharmacy_prices(db, [(med.code, 1)])
+        if context:
+            context.medicine_code,context.pharmacy_id=med.code,quotes.lowest_pharmacy_id
+        else:
+            db.add(SearchContext(session_id=session.session_id,medicine_code=med.code,pharmacy_id=quotes.lowest_pharmacy_id))
         return reply(f"{med.name} is available at {len(quotes.quotes)} nearby pharmacies. Lowest price {quotes.min_price_inr:g} rupees at {quotes.lowest_pharmacy_name}.", "PRICE_SEARCH", comparison=quotes, ui_action="SHOW_COMPARISON")
     units = re.search(r"(\d+)\s*(tablets?|pills?|units?)\b", normalized)
     quantity = int(units[1]) if units else 1

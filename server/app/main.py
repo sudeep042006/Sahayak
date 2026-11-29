@@ -4,7 +4,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Depends
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 import uvicorn
@@ -15,6 +15,8 @@ from app.modules.catalog.router import router as catalog_router
 from app.modules.orders.router import router as orders_router
 from app.modules.users.router import router as users_router
 from app.modules.voice.controller import LIVE_STATUS, SIMULATION_STATUS
+from app.modules.workspace.documents import router as document_router
+from app.modules.workspace.session import guard, router as session_router
 from app.modules.workspace.router import router as workspace_router
 from app.modules.voice.tracking import router as tracking_router
 from app.modules.voice.router import router as voice_router
@@ -39,12 +41,15 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
 
-    application.include_router(users_router)
-    application.include_router(catalog_router)
-    application.include_router(orders_router)
-    application.include_router(voice_router)
-    application.include_router(tracking_router)
-    application.include_router(workspace_router)
+    application.include_router(users_router, dependencies=[Depends(guard)])
+    application.include_router(catalog_router, dependencies=[Depends(guard)])
+    application.include_router(orders_router, dependencies=[Depends(guard)])
+    application.include_router(voice_router, dependencies=[Depends(guard)])
+    application.include_router(tracking_router, dependencies=[Depends(guard)])
+    application.include_router(workspace_router, dependencies=[Depends(guard)])
+
+    application.include_router(session_router)
+    application.include_router(document_router, dependencies=[Depends(guard)])
 
     @application.get("/api/health", tags=["health"])
     def health_check() -> dict[str, object]:

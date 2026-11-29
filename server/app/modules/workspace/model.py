@@ -56,3 +56,10 @@ class PendingBoxChange(Base):
     code: Mapped[str]
     action: Mapped[str]
     quantity: Mapped[int]
+
+
+class SearchContext(Base):
+    __tablename__ = "voice_search_context"
+    session_id: Mapped[str] = mapped_column(primary_key=True)
+    medicine_code: Mapped[str]
+    pharmacy_id: Mapped[int]

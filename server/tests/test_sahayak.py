@@ -48,6 +48,10 @@ def test_zero_env_boot_and_seed_data(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(settings, "OPENROUTER_API_KEY", "")
 
     app = create_app()
+    def test_db():
+        with BootSession() as db:
+            yield db
+    app.dependency_overrides[db_config.get_db] = test_db
     with TestClient(app) as tc:
         health = tc.get("/api/health")
         assert health.status_code == 200
@@ -69,10 +73,11 @@ def test_zero_env_boot_and_seed_data(tmp_path: Path, monkeypatch):
         assert "/static/assets/" in static_html.text
 
         # Seeded catalog (15 medicines), Sushila Kulkarni, Rohan Kulkarni, Shree Gajanan Medical
+        assert tc.post("/api/session/login", json={"role":"USER","profile_id":1}).status_code == 200
         meds = tc.get("/api/catalog/medicines").json()
         assert len(meds) == 500
 
-        elders = tc.get("/api/users/elders").json()
+        elders = tc.get("/api/session/roster").json()
         assert len(elders) == 1
         sushila = elders[0]
         assert sushila["name"] == "Sushila Kulkarni"

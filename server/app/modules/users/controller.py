@@ -84,12 +84,15 @@ def quick_register_profile(db: Session, payload: QuickRegisterIn) -> dict[str, o
             license_number=lic,
             pharmacist_name=(payload.pharmacist_name or "Duty Pharmacist").strip(),
             city=payload.city.strip(),
-            address=f"{payload.city.strip()} Central Road",
+            address=payload.address or f"{payload.city.strip()} Central Road",
             phone=payload.phone.strip(),
             distance_km=1.4,
             is_verified=True,
         )
         db.add(pharmacy)
+        db.flush()
+        from .model import PharmacyRegistration
+        db.add(PharmacyRegistration(pharmacy_id=pharmacy.id,email=payload.email,registration_number=payload.registration_number,operating_hours=payload.operating_hours))
         db.commit()
         db.refresh(pharmacy)
         return {"role": "PHARMACY", "pharmacy_id": pharmacy.id, "name": pharmacy.name}
@@ -104,7 +107,7 @@ def quick_register_profile(db: Session, payload: QuickRegisterIn) -> dict[str, o
         name=payload.name.strip(),
         age=payload.age,
         city=payload.city.strip(),
-        address=f"{payload.city.strip()}",
+        address=payload.address or payload.city.strip(),
         phone=payload.phone.strip(),
         preferred_language=payload.preferred_language,
         trusted_pharmacy_id=default_pharmacy.id,

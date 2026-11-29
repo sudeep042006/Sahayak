@@ -92,3 +92,11 @@ class UsualMedicine(Base):
     verified_by_pharmacist: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
     elder: Mapped[Elder] = relationship("Elder", back_populates="usual_medicines")
+
+
+class PharmacyRegistration(Base):
+    __tablename__ = "pharmacy_registrations"
+    pharmacy_id: Mapped[int] = mapped_column(ForeignKey("pharmacies.id"),primary_key=True)
+    email: Mapped[str | None]
+    registration_number: Mapped[str | None]
+    operating_hours: Mapped[str | None]
