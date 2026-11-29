@@ -22,7 +22,7 @@ class VoiceTurnLog(Base):
     elder_id: Mapped[int] = mapped_column(ForeignKey("elders.id"), nullable=False, index=True)
     order_id: Mapped[int | None] = mapped_column(ForeignKey("orders.id"), nullable=True, index=True)
     session_id: Mapped[str | None] = mapped_column(String(80), nullable=True, index=True)
-    language: Mapped[str] = mapped_column(String(16), nullable=False, default="mr-IN")
+    language: Mapped[str] = mapped_column(String(16), nullable=False, default="en-IN")
     voice_mode: Mapped[str] = mapped_column(String(32), nullable=False)
     transcript: Mapped[str] = mapped_column(Text, nullable=False, default="")
     detected_intent: Mapped[str] = mapped_column(String(64), nullable=False)
@@ -38,6 +38,7 @@ class VoiceCallSession(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     session_id: Mapped[str] = mapped_column(String(80), unique=True, nullable=False, index=True)
     elder_id: Mapped[int] = mapped_column(ForeignKey("elders.id"), nullable=False, index=True)
+    active_language: Mapped[str] = mapped_column(String(16), nullable=False, default="en-IN")
     call_state: Mapped[str] = mapped_column(String(48), nullable=False, default="IDLE")
     order_id: Mapped[int | None] = mapped_column(ForeignKey("orders.id"), nullable=True)
     selected_pharmacy_id: Mapped[int | None] = mapped_column(

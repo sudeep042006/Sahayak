@@ -9,5 +9,5 @@ export default defineConfig(({mode}) => {
     '/ws': {target, ws: true, changeOrigin: true},
     '/static/images': {target, changeOrigin: true},
   }
-  return {plugins: [react(), tailwind()], server: {proxy}, preview: {proxy}}
+  return {plugins: [react(), tailwind()], server: {host: true, proxy}, preview: {host: true, proxy}}
 })

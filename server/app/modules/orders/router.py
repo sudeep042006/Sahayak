@@ -12,6 +12,7 @@ from app.modules.orders.schema import (
     OrderActionActorIn,
     OrderConfirmIn,
     OrderCreateDraftIn,
+    OrderDraftPatchIn,
     OrderItemIn,
     OrderOut,
     OrderRejectIn,
@@ -44,6 +45,15 @@ def get_order(order_id: int, db: Session = Depends(get_db)) -> OrderOut:
 def create_draft(payload: OrderCreateDraftIn, db: Session = Depends(get_db)) -> OrderOut:
     """Create a DRAFT order from UI."""
     return controller.create_draft_order(db, payload)
+
+
+@router.patch("/{order_id}", response_model=OrderOut)
+@router.put("/{order_id}", response_model=OrderOut)
+def patch_draft(
+    order_id: int, payload: OrderDraftPatchIn, db: Session = Depends(get_db)
+) -> OrderOut:
+    """Update DRAFT order fields before confirmation."""
+    return controller.patch_draft_order(db, order_id, payload)
 
 
 @router.post("/{order_id}/items", response_model=OrderOut)

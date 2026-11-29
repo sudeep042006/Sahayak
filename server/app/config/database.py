@@ -116,7 +116,10 @@ ADDITIVE_COLUMN_MIGRATIONS: dict[str, list[tuple[str, str]]] = {
         ("doctor_verified", "BOOLEAN NOT NULL DEFAULT 0"),
     ],
     "voice_turn_logs": [("session_id", "VARCHAR(80)")],
-    "voice_call_sessions": [("conversation_json", "TEXT NOT NULL DEFAULT '[]'")],
+    "voice_call_sessions": [
+        ("conversation_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ("active_language", "VARCHAR(16) NOT NULL DEFAULT 'en-IN'"),
+    ],
 }
 
 

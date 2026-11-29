@@ -9,8 +9,14 @@ class ProfileIn(BaseModel):
 
 
 class NoteIn(BaseModel):
-    kind: Literal["Condition", "Chronic disease", "Health history"]
+    kind: Literal["Condition", "Chronic disease", "Health history", "Taken", "Skipped"]
     description: str = Field(min_length=2, max_length=500)
+
+
+class IntakeBatchIn(BaseModel):
+    medicine_codes: list[str] | None = None
+    quantity: int = Field(default=1, ge=1, le=20)
+    note: str | None = Field(default=None, max_length=500)
 
 
 class MedicineChange(BaseModel):

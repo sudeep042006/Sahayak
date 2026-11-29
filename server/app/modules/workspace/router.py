@@ -6,9 +6,10 @@ from app.modules.users.controller import get_elder_or_404, get_pharmacy_or_404
 from app.modules.catalog.controller import get_medicine_or_404
 from app.modules.catalog.model import PharmacyMedicinePrice
 from app.modules.orders.model import Order, OrderStatus
-from .controller import change_medicine, personal_medicine, set_stock
+from app.modules.realtime import hub
+from .controller import change_medicine, log_medicine_intake, personal_medicine, set_stock
 from .model import HealthEntry, Routine, Stock, Purchase, Receipt
-from .schema import ProfileIn, NoteIn, MedicineChange, RoutineIn, PurchaseIn, StockIn, LocationIn
+from .schema import ProfileIn, NoteIn, IntakeBatchIn, MedicineChange, RoutineIn, PurchaseIn, StockIn, LocationIn
 
 router = APIRouter(prefix="/api/workspace", tags=["workspace"])
 
@@ -22,10 +23,13 @@ def customer(eid: int, db: Session = Depends(get_db)):
 
 
 @router.post("/customer/{eid}/profile")
-def profile(eid: int, body: ProfileIn, db: Session = Depends(get_db)):
+@router.put("/customer/{eid}/profile")
+@router.patch("/customer/{eid}/profile")
+async def profile(eid: int, body: ProfileIn, db: Session = Depends(get_db)):
     elder = get_elder_or_404(db, eid)
     elder.name, elder.address, elder.phone = body.name, body.address, body.phone
     db.commit()
+    await hub.publish("profile.updated", {"elder_id": eid, "name": elder.name}, elder_id=eid)
     return {"saved": True}
 
 
@@ -38,9 +42,30 @@ def notes(eid: int, body: NoteIn, db: Session = Depends(get_db)):
 
 
 @router.post("/customer/{eid}/medicines")
-def medicines(eid: int, body: MedicineChange, db: Session = Depends(get_db)):
+@router.put("/customer/{eid}/medicines")
+@router.patch("/customer/{eid}/medicines")
+async def medicines(eid: int, body: MedicineChange, db: Session = Depends(get_db)):
     get_elder_or_404(db, eid)
-    return change_medicine(db, eid, body)
+    res = change_medicine(db, eid, body)
+    await hub.publish("box.updated", {"elder_id": eid, "code": body.code, "action": body.action}, elder_id=eid)
+    return res
+
+
+@router.post("/customer/{eid}/intake")
+@router.put("/customer/{eid}/intake")
+async def medicine_intake(eid: int, body: IntakeBatchIn, db: Session = Depends(get_db)):
+    """Record daily medicine intake across specified or all active box medicines and decrement remaining stock."""
+    get_elder_or_404(db, eid)
+    result = log_medicine_intake(
+        db,
+        eid,
+        medicine_codes=body.medicine_codes,
+        quantity=body.quantity,
+        note=body.note or "Daily dose taken",
+    )
+    db.commit()
+    await hub.publish("box.updated", {"elder_id": eid, "updated": result["updated"]}, elder_id=eid)
+    return result
 
 
 @router.post("/customer/{eid}/routines")

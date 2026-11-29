@@ -26,7 +26,7 @@ export function getConversation(id) {
 export function ensureConversation(id, title = 'New conversation', language = 'en-IN') {
   const all = read()
   if (!all[id]) {
-    all[id] = {id, title, language, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), archived: false, messages: [], panel: null}
+    all[id] = {id, title, language, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), archived: false, pinned: false, messages: [], panel: null}
     write(all)
   }
   return all[id]
@@ -58,6 +58,7 @@ export function groupConversations(items, labels) {
   const startYesterday = startToday - 86400000
   const startWeek = startToday - 7 * 86400000
   const groups = [
+    {label: labels.pinned || 'Pinned', items: []},
     {label: labels.today, items: []},
     {label: labels.yesterday, items: []},
     {label: labels.previousSeven, items: []},
@@ -66,12 +67,15 @@ export function groupConversations(items, labels) {
   for (const item of items) {
     if (item.archived) continue
     const time = new Date(item.updatedAt).getTime()
-    if (time >= startToday) groups[0].items.push(item)
-    else if (time >= startYesterday) groups[1].items.push(item)
-    else if (time >= startWeek) groups[2].items.push(item)
-    else groups[3].items.push(item)
+    if (item.pinned) groups[0].items.push(item)
+    else if (time >= startToday) groups[1].items.push(item)
+    else if (time >= startYesterday) groups[2].items.push(item)
+    else if (time >= startWeek) groups[3].items.push(item)
+    else groups[4].items.push(item)
   }
-  return groups.filter(group => group.items.length)
+  return groups
+    .filter(group => group.items.length)
+    .map(group => ({...group, items: [...group.items].sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt))}))
 }
 
 export function conversationPreview(conversation) {

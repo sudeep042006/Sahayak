@@ -82,6 +82,7 @@ const DEFAULT_PREFS = {
   customerSidebarCollapsed: false,
   pharmacySidebarCollapsed: false,
   panelSize: 'normal',
+  theme: 'light',
 }
 
 export function getPrefs() {
@@ -97,5 +98,6 @@ export function applyPrefs(prefs = getPrefs()) {
   root.style.setProperty('--text-scale', String(prefs.textScale || 1))
   root.dataset.motion = prefs.reducedMotion ? 'reduced' : 'full'
   root.dataset.contrast = prefs.highContrast ? 'high' : 'normal'
+  root.dataset.theme = prefs.theme === 'dark' ? 'dark' : 'light'
   root.lang = prefs.language || 'en-IN'
 }

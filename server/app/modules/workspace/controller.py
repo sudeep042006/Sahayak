@@ -39,6 +39,78 @@ def change_medicine(db: Session, elder_id: int, body: MedicineChange):
     return {"saved": True}
 
 
+def log_medicine_intake(
+    db: Session,
+    elder_id: int,
+    *,
+    medicine_codes: list[str] | None = None,
+    quantity: int = 1,
+    note: str | None = None,
+) -> dict:
+    """Record daily medicine intake and decrement customer's available UsualMedicine tablets."""
+    rows = list(
+        db.scalars(
+            select(UsualMedicine)
+            .where(UsualMedicine.elder_id == elder_id)
+            .order_by(UsualMedicine.id.asc())
+            .with_for_update()
+        ).all()
+    )
+    if not rows:
+        return {"updated": [], "skipped": [], "depleted": [], "all_usual": []}
+
+    target_rows = rows
+    if medicine_codes:
+        code_set = {c.strip() for c in medicine_codes if c}
+        matched_rows = [r for r in rows if r.medicine_code in code_set]
+        if matched_rows:
+            target_rows = matched_rows
+
+    updated: list[dict] = []
+    depleted: list[dict] = []
+    qty = max(1, min(int(quantity or 1), 10))
+
+    for row in target_rows:
+        if row.remaining_tablets <= 0:
+            depleted.append(
+                {
+                    "medicine_code": row.medicine_code,
+                    "medicine_name": row.medicine_name,
+                    "remaining_tablets": 0,
+                }
+            )
+            continue
+        taken = min(row.remaining_tablets, qty)
+        row.remaining_tablets -= taken
+        db.add(
+            HealthEntry(
+                elder_id=elder_id,
+                kind="Taken",
+                description=f"{row.medicine_name} · {taken}" + (f" ({note})" if note else ""),
+            )
+        )
+        updated.append(
+            {
+                "medicine_code": row.medicine_code,
+                "medicine_name": row.medicine_name,
+                "taken": taken,
+                "remaining_tablets": row.remaining_tablets,
+            }
+        )
+
+    db.commit()
+    all_usual = [
+        {
+            "medicine_code": r.medicine_code,
+            "medicine_name": r.medicine_name,
+            "remaining_tablets": r.remaining_tablets,
+            "total_tablets": r.total_tablets,
+        }
+        for r in rows
+    ]
+    return {"updated": updated, "depleted": depleted, "all_usual": all_usual}
+
+
 def set_stock(db, pharmacy_id, body: StockIn):
     med = get_medicine_or_404(db, body.code)
     stock = db.scalar(select(Stock).where(Stock.pharmacy_id == pharmacy_id, Stock.code == med.code))

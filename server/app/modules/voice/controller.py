@@ -1,8 +1,10 @@
 """Dual-mode Agentic Voice Brain (OpenRouter Tool Calling + Sarvam AI saaras:v4 & bulbul:v4-flash)."""
 
+import asyncio
 import json
 import os
 import re
+from contextlib import asynccontextmanager
 from typing import Any
 
 import httpx
@@ -21,23 +23,233 @@ from app.modules.users import controller as users_controller
 from app.modules.voice.model import VoiceCallSession, VoiceTurnLog
 from app.modules.voice.schema import BlockedMedicineNotice, VoiceTurnOut
 from app.modules.voice.tracking import current_position
+from app.modules.realtime import hub
 from app.modules.workspace.model import PendingBoxChange, SearchContext
 from app.modules.workspace.schema import MedicineChange
-from app.modules.workspace.controller import change_medicine
+from app.modules.workspace.controller import change_medicine, log_medicine_intake
 
+SARVAM_LANGUAGES: dict[str, dict[str, str]] = {
+    "en-IN": {"name": "English", "speaker": "simran_en_conversation"},
+    "hi-IN": {"name": "Hindi", "speaker": "kavya_hi_conversational"},
+    "mr-IN": {"name": "Marathi", "speaker": "ishita_mr_conversational"},
+    "bn-IN": {"name": "Bengali", "speaker": "roopa_bn_conversational"},
+    "ta-IN": {"name": "Tamil", "speaker": "vijay_ta_narration"},
+    "te-IN": {"name": "Telugu", "speaker": "kavitha_te_conversation"},
+    "kn-IN": {"name": "Kannada", "speaker": "chaitra_kn_conversation"},
+    "ml-IN": {"name": "Malayalam", "speaker": "simran_en_conversation"},
+    "gu-IN": {"name": "Gujarati", "speaker": "pooja_gu_conversational"},
+    "pa-IN": {"name": "Punjabi", "speaker": "anand_pa_conversation"},
+    "od-IN": {"name": "Odia", "speaker": "simran_en_conversation"},
+}
 TRANSLATED_LOCALES = {"bn-IN", "gu-IN", "kn-IN", "ml-IN", "pa-IN", "te-IN", "od-IN"}
+NON_ENGLISH_LOCALES = set(SARVAM_LANGUAGES.keys()) - {"en-IN"}
+_ORIG_ASYNC_CLIENT = httpx.AsyncClient
+_LOOP_HTTP_CLIENTS: dict[int, httpx.AsyncClient] = {}
 
 
-async def translate_turn(text, source, target, key):
-    if not key:
-        raise HTTPException(503, "Configure the server Sarvam API key for this language.")
-    async with httpx.AsyncClient(timeout=15) as client:
-        response = await client.post(f"{settings.SARVAM_BASE_URL.rstrip('/')}/translate",
-            headers={"api-subscription-key": key}, json={"input": text[:2000], "source_language_code": source,
-            "target_language_code": target, "model": "sarvam-translate:v1"})
-    if not response.is_success:
-        raise HTTPException(502, "Speech translation is temporarily unavailable.")
-    return response.json()["translated_text"]
+@asynccontextmanager
+async def _http_client(timeout: float = 20.0):
+    """Reuse per-loop keep-alive HTTP connections in production while honoring test mocks."""
+    if httpx.AsyncClient is not _ORIG_ASYNC_CLIENT:
+        async with httpx.AsyncClient(timeout=timeout) as mocked_client:
+            yield mocked_client
+        return
+    loop_key = id(asyncio.get_running_loop())
+    client = _LOOP_HTTP_CLIENTS.get(loop_key)
+    if client is None or client.is_closed:
+        client = _ORIG_ASYNC_CLIENT(
+            timeout=timeout,
+            limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
+        )
+        _LOOP_HTTP_CLIENTS[loop_key] = client
+    yield client
+
+
+async def translate_turn(text: str, source: str, target: str, key: str) -> str:
+    """Translate text between any supported Indian languages via Sarvam sarvam-translate:v1."""
+    if not key or source == target or not text.strip():
+        return text
+    try:
+        async with _http_client(15.0) as client:
+            response = await client.post(
+                f"{settings.SARVAM_BASE_URL.rstrip('/')}/translate",
+                headers={"api-subscription-key": key},
+                json={
+                    "input": text[:2000],
+                    "source_language_code": source,
+                    "target_language_code": target,
+                    "model": "sarvam-translate:v1",
+                },
+            )
+        if response.is_success:
+            return str(response.json().get("translated_text") or text)
+    except Exception:
+        pass
+    return text
+
+
+async def _sarvam_text_lid(text: str, key: str) -> str | None:
+    """Detect language code for text via Sarvam /text-lid when key is configured."""
+    if not key or not text.strip():
+        return None
+    try:
+        async with _http_client(6.0) as client:
+            resp = await client.post(
+                f"{settings.SARVAM_BASE_URL.rstrip('/')}/text-lid",
+                headers={"api-subscription-key": key},
+                json={"input": text[:1000]},
+            )
+            if resp.is_success:
+                detected = resp.json().get("language_code")
+                if detected:
+                    return normalize_language(str(detected))
+    except Exception:
+        pass
+    return None
+
+
+def _heuristic_script_language(text: str) -> str | None:
+    """Fast local Unicode-block & Indic keyword fallback when cloud LID is unavailable."""
+    if re.search(r"[\u0980-\u09FF]", text):
+        return "bn-IN"
+    if re.search(r"[\u0A00-\u0A7F]", text):
+        return "pa-IN"
+    if re.search(r"[\u0A80-\u0AFF]", text):
+        return "gu-IN"
+    if re.search(r"[\u0B00-\u0B7F]", text):
+        return "od-IN"
+    if re.search(r"[\u0B80-\u0BFF]", text):
+        return "ta-IN"
+    if re.search(r"[\u0C00-\u0C7F]", text):
+        return "te-IN"
+    if re.search(r"[\u0C80-\u0CFF]", text):
+        return "kn-IN"
+    if re.search(r"[\u0D00-\u0D7F]", text):
+        return "ml-IN"
+    if re.search(r"[\u0900-\u097F]", text):
+        marathi_markers = ("आहे", "मला", "तुम्ही", "औषध", "गोळ्या", "पाठवा", "मागील", "नाही", "शिल्लक", "घेतल")
+        if any(tok in text for tok in marathi_markers):
+            return "mr-IN"
+        return "hi-IN"
+    return None
+
+
+def _explicit_language_request(text: str) -> str | None:
+    """Detect when a user asks to speak or switch to one of the 11 supported languages."""
+    norm = re.sub(r"\s+", " ", text.lower()).strip()
+    patterns = [
+        ("en-IN", r"\b(speak|talk|switch|reply|answer|continue)\s+(in|to)\s+english\b|\benglish\s+(please|mein)\b|अंग्रेजी\s+में|इंग्रजीत\s+बोला"),
+        ("hi-IN", r"\b(speak|talk|switch|reply|continue)\s+(in|to)\s+hindi\b|\bhindi\s+(mein|me|please)\b|हिंदी\s+में|हिन्दी\s+में"),
+        ("mr-IN", r"\b(speak|talk|switch|reply|continue)\s+(in|to)\s+marathi\b|\bmarathi\s+(madhe|me|please)\b|मराठीत\s+बोला|मराठी\s+में"),
+        ("bn-IN", r"\b(speak|talk|switch|reply|continue)\s+(in|to)\s+bengali\b|\bbengali\s+please\b|বাংলায়\s+বলুন"),
+        ("ta-IN", r"\b(speak|talk|switch|reply|continue)\s+(in|to)\s+tamil\b|\btamil\s+please\b|தமிழில்\s+பேசு"),
+        ("te-IN", r"\b(speak|talk|switch|reply|continue)\s+(in|to)\s+telugu\b|\btelugu\s+please\b|తెలుగులో"),
+        ("kn-IN", r"\b(speak|talk|switch|reply|continue)\s+(in|to)\s+kannada\b|\bkannada\s+please\b|ಕನ್ನಡದಲ್ಲಿ"),
+        ("ml-IN", r"\b(speak|talk|switch|reply|continue)\s+(in|to)\s+malayalam\b|\bmalayalam\s+please\b|മലയാളത്തിൽ"),
+        ("gu-IN", r"\b(speak|talk|switch|reply|continue)\s+(in|to)\s+gujarati\b|\bgujarati\s+please\b|ગુજરાતીમાં"),
+        ("pa-IN", r"\b(speak|talk|switch|reply|continue)\s+(in|to)\s+punjabi\b|\bpunjabi\s+please\b|ਪੰਜਾਬੀ\s+ਵਿੱਚ"),
+        ("od-IN", r"\b(speak|talk|switch|reply|continue)\s+(in|to)\s+(odia|oriya)\b|\b(odia|oriya)\s+please\b|ଓଡ଼ିଆରେ"),
+    ]
+    for locale, pat in patterns:
+        if re.search(pat, norm):
+            return locale
+    return None
+
+
+def _looks_mostly_english(text: str) -> bool:
+    """Return True when text is predominantly Latin/English characters."""
+    letters = [ch for ch in text if ch.isalpha()]
+    if not letters:
+        return True
+    ascii_letters = sum(1 for ch in letters if ord(ch) < 128)
+    return (ascii_letters / len(letters)) > 0.75
+
+
+def _has_transliterated_indic(text: str) -> str | None:
+    """Detect common romanized Hindi / Marathi tokens even when typed in Latin script."""
+    norm = f" {text.lower()} "
+    if re.search(r"\b(pathva|aushadhi|aushadh|mala|aahe|majhi|nehamichi|ghetli|kiti|kity)\b", norm):
+        return "mr-IN"
+    if re.search(r"\b(mujhe|chahiye|dawai|goli|goliya|bachi|kitni|maine|aaj\s+(?:maine|dawai)|bhejo|kitna|kahan|kaise)\b", norm):
+        return "hi-IN"
+    return None
+
+
+_COMMON_ENGLISH_WORDS = {
+    "i", "me", "my", "we", "you", "your", "hello", "hi", "hey", "please",
+    "add", "need", "want", "took", "taken", "have", "medicine", "medicines",
+    "tablet", "tablets", "pill", "pills", "today", "order", "cart", "box",
+    "how", "many", "left", "what", "when", "where", "yes", "no", "ok", "okay",
+    "track", "status", "check", "move", "forward", "lock", "ship", "address",
+    "confirm", "paracetamol", "daily", "dose", "doses", "can", "help", "me",
+    "keep", "for", "the", "a", "an", "to", "is", "are", "was", "this", "that",
+}
+
+
+async def _detect_text_language(text: str, api_key: str) -> str | None:
+    """Identify the spoken/typed language across all 11 Sarvam languages."""
+    explicit = _explicit_language_request(text)
+    if explicit:
+        return explicit
+
+    script_lang = _heuristic_script_language(text)
+    if script_lang is not None:
+        if script_lang == "hi-IN" and api_key:
+            cloud_lang = await _sarvam_text_lid(text, api_key)
+            if cloud_lang in SARVAM_LANGUAGES:
+                return cloud_lang
+        return script_lang
+
+    translit = _has_transliterated_indic(text)
+    if translit:
+        return translit
+
+    alpha_words = [w.lower() for w in re.findall(r"[A-Za-z]+", text)]
+    english_hits = sum(1 for w in alpha_words if w in _COMMON_ENGLISH_WORDS)
+    if len(alpha_words) >= 2 and english_hits >= 2:
+        return "en-IN"
+    if api_key and len(alpha_words) >= 3:
+        cloud_lang = await _sarvam_text_lid(text, api_key)
+        if cloud_lang in SARVAM_LANGUAGES:
+            return cloud_lang
+    if len(alpha_words) >= 4:
+        return "en-IN"
+    return None
+
+
+def _resolve_call_language(
+    *,
+    requested_language: str | None,
+    session: VoiceCallSession | None,
+    stt_detected_lang: str | None,
+    text_detected_lang: str | None,
+    transcript: str,
+) -> str:
+    """Start in English (or session language) and dynamically shift across all 11 languages."""
+    raw = (requested_language or "").strip()
+    is_auto_or_english = raw.lower() in {"", "auto", "unknown", "en-in"}
+    current = (
+        normalize_language(session.active_language)
+        if session and session.active_language
+        else normalize_language(requested_language)
+    )
+    if not is_auto_or_english and (session is None or normalize_language(raw) != current):
+        current = normalize_language(raw)
+
+    explicit = _explicit_language_request(transcript)
+    if explicit:
+        return explicit
+
+    candidate = text_detected_lang or stt_detected_lang
+    if candidate and candidate in SARVAM_LANGUAGES:
+        if candidate != "en-IN":
+            return candidate
+        # Shift back from a non-English session to English only on a clear multi-word English sentence
+        alpha_words = re.findall(r"[A-Za-z]+", transcript)
+        if current != "en-IN" and len(alpha_words) >= 4 and not _has_transliterated_indic(transcript):
+            return "en-IN"
+
+    return current
 
 
 def workspace_turn(db, session, elder, text, language):
@@ -53,7 +265,14 @@ def workspace_turn(db, session, elder, text, language):
         if not claimed.rowcount:
             raise HTTPException(409, "Already processed.")
         change_medicine(db, elder.id, body)
-        return reply("Your medicine box has been updated.", "BOX_UPDATED", ui_action="HIGHLIGHT_PILLBOX")
+        rows = users_controller.get_elder_usual_medicines(db, elder.id)
+        updated_med = next((r for r in rows if r.medicine_code == body.code), None)
+        stock_note = (
+            f" {updated_med.medicine_name}: {updated_med.remaining_tablets} left."
+            if updated_med
+            else ""
+        )
+        return reply(f"Your medicine box has been updated.{stock_note}", "BOX_UPDATED", ui_action="HIGHLIGHT_PILLBOX")
     if pending:
         db.delete(pending)
         db.flush()
@@ -88,7 +307,10 @@ def workspace_turn(db, session, elder, text, language):
             db.add(Routine(elder_id=elder.id, code=med.code, at=at, quantity=1))
         return reply(f"Daily reminder set for {med.name} at {at}. Keep the care page open for reminders.", "REMINDER_SET")
     action = None
-    if re.search(r"^(i (have )?(taken|took)|mark .+ taken)", normalized):
+    if re.search(
+        r"^(i (have )?(taken|took)|mark .+ taken)|(have taken|took)\s+(my\s+)?(medicines?|tablets?|pills?|dose|dawai|aushadhi)|maine\s+(aaj\s+)?(dawai|goli)|आज.*(दवाई|गोळी|औषध).*(ली|खा|घेतल)",
+        normalized,
+    ):
         action = "Taken"
     elif normalized.startswith("remove ") and "box" in normalized:
         action = "Remove"
@@ -123,6 +345,52 @@ def workspace_turn(db, session, elder, text, language):
     if not action and not price_query:
         return None
     meds = catalog_controller.match_medicines_in_text(db, text)
+    if action == "Taken":
+        units = re.search(r"(\d+)\s*(tablets?|pills?|units?)\b", normalized)
+        quantity = int(units[1]) if units else 1
+        # Explicit single-medicine adjustment without daily-intake phrasing keeps PendingBoxChange approval flow
+        is_general_daily = (
+            len(meds) != 1
+            or "today" in normalized
+            or "aaj" in normalized
+            or "daily" in normalized
+            or "morning" in normalized
+            or "evening" in normalized
+        )
+        if not is_general_daily and len(meds) == 1:
+            med = meds[0]
+            if not 1 <= quantity <= 999:
+                return reply("Please say a quantity from one to 999.", "CLARIFY")
+            db.add(PendingBoxChange(session_id=session.session_id, code=med.code, action=action, quantity=quantity))
+            return reply(f"{action}: {med.name}, {quantity} units. Say yes to approve or no to cancel.", "REQUEST_APPROVAL")
+
+        intake = log_medicine_intake(
+            db,
+            elder.id,
+            medicine_codes=[m.code for m in meds] if meds else None,
+            quantity=quantity,
+            note=text,
+        )
+        if not intake["updated"]:
+            if intake["depleted"]:
+                dep_names = ", ".join(d["medicine_name"] for d in intake["depleted"])
+                return reply(
+                    f"Recorded your note. However {dep_names} already has 0 tablets remaining in your medicine box. Would you like to order a refill?",
+                    "BOX_DEPLETED",
+                    ui_action="HIGHLIGHT_PILLBOX",
+                )
+            return reply("Your medicine box currently has no active medicines recorded.", "PILLBOX_EMPTY", ui_action="HIGHLIGHT_PILLBOX")
+
+        summary = ", ".join(
+            f"{item['medicine_name']} ({item['remaining_tablets']} left)"
+            for item in intake["updated"]
+        )
+        return reply(
+            f"Recorded today's intake and reduced your available medicine count. Updated box: {summary}.",
+            "BOX_UPDATED",
+            ui_action="HIGHLIGHT_PILLBOX",
+        )
+
     if len(meds) != 1:
         return reply("Please say one exact medicine name from the catalog.", "CLARIFY")
     med = meds[0]
@@ -273,11 +541,145 @@ AGENT_TOOLS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "search_catalog",
-            "description": "Search medicines and base prices in the pharmacy catalog.",
+            "description": (
+                "Search the medicine catalog by brand or generic ingredient (e.g. paracetamol, telmisartan, vitamin) "
+                "and open the interactive search panel on screen. Always call this first when a user asks about a medicine or ingredient without explicitly ordering a specific brand."
+            ),
             "parameters": {
                 "type": "object",
-                "properties": {"query": {"type": "string"}},
+                "properties": {"query": {"type": "string", "description": "Medicine brand, generic salt, or symptom keyword."}},
                 "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "compare_pharmacy_prices",
+            "description": "Compare real prices, distance, and stock across nearby Nagpur pharmacies for specific medicine names or codes, and display quotes on screen.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "medicine_names": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Medicine names or codes to price-compare (e.g. ['MED-004', 'MED-005'] or ['Crocin Advance']).",
+                    }
+                },
+                "required": ["medicine_names"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "inspect_customer_workspace",
+            "description": (
+                "Explore the user's live workspace: saved profile/address, Home Medicine Box remaining tablets, "
+                "active reminders, health logs, current draft cart items/totals, and recent orders."
+            ),
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "manage_draft_cart",
+            "description": (
+                "Modify or inspect the user's DRAFT cart safely: add medicines, remove a mistakenly added item, "
+                "clear the draft, change payment method (CASH_ON_DELIVERY or UPI_ON_DELIVERY), load usual medicines, or view current items."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["view", "add", "remove", "clear", "set_payment", "order_usual"],
+                    },
+                    "medicine_names": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Medicines to add when action='add'.",
+                    },
+                    "remove_names": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Medicine names or codes to remove when action='remove'.",
+                    },
+                    "payment_method": {
+                        "type": "string",
+                        "enum": ["CASH_ON_DELIVERY", "UPI_ON_DELIVERY"],
+                    },
+                },
+                "required": ["action"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "manage_reminders",
+            "description": "List, create, or delete daily medicine reminders in the customer's workspace and open the Reminders panel.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["list", "add", "delete"]},
+                    "medicine_name": {"type": "string"},
+                    "time_hhmm": {"type": "string", "description": "24-hour HH:MM format, e.g. 08:00 or 20:30."},
+                    "quantity": {"type": "integer", "description": "Units per reminder (default 1)."},
+                    "routine_id": {"type": "integer", "description": "Reminder ID when action='delete'."},
+                },
+                "required": ["action"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "open_ui_panel",
+            "description": "Open a specific screen panel on the right side of the user's app to show live workspace data.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "panel_type": {
+                        "type": "string",
+                        "enum": [
+                            "MedicineSearchPanel",
+                            "MedicineBoxPanel",
+                            "OrderPreviewPanel",
+                            "OrderTrackingPanel",
+                            "ReminderPanel",
+                            "PrescriptionViewer",
+                            "FamilySharingPanel",
+                        ],
+                    },
+                    "query": {"type": "string", "description": "Optional search query when opening MedicineSearchPanel."},
+                },
+                "required": ["panel_type"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "record_medicine_intake",
+            "description": (
+                "Log that the customer took their medicine(s) today and reduce available tablet stock "
+                "in their Home Medicine Box. Use whenever user says they took today's medicines or a specific pill."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "medicine_names": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Specific medicine names taken; omit or pass empty array if they meant all daily medicines.",
+                    },
+                    "quantity": {
+                        "type": "integer",
+                        "description": "Number of tablets/doses taken per medicine (default 1).",
+                    },
+                },
             },
         },
     },
@@ -293,20 +695,20 @@ AGENT_TOOLS: list[dict[str, Any]] = [
 
 
 def normalize_language(language: str | None) -> str:
-    """Normalize language string into mr-IN, hi-IN, or en-IN."""
-    raw = (language or "mr-IN").strip().lower()
-    for locale in TRANSLATED_LOCALES:
-        if raw == locale.lower():
-            return locale
-    if raw.startswith("ta") or "tamil" in raw:
-        return "ta-IN"
-    if raw.startswith("mr") or "marathi" in raw:
-        return "mr-IN"
-    if raw.startswith("hi") or "hindi" in raw:
-        return "hi-IN"
-    if raw.startswith("en") or "english" in raw:
+    """Normalize language string into any supported Sarvam 11-language code (defaults to en-IN)."""
+    raw = (language or "").strip().lower()
+    if not raw or raw in {"auto", "unknown"}:
         return "en-IN"
-    return "mr-IN"
+    if raw.startswith("or-") or "odia" in raw or "oriya" in raw or raw.startswith("od"):
+        return "od-IN"
+    for locale, meta in SARVAM_LANGUAGES.items():
+        if raw == locale.lower() or meta["name"].lower() in raw:
+            return locale
+    prefix = raw.split("-")[0]
+    for locale in SARVAM_LANGUAGES:
+        if locale.lower().startswith(prefix + "-"):
+            return locale
+    return "en-IN"
 
 
 def _effective_sarvam_key() -> str:
@@ -434,11 +836,11 @@ async def _sarvam_stt(
     content_type: str,
     language: str,
     keyterms: list[str],
+    auto_detect: bool = False,
 ) -> tuple[str, str]:
-    """Call Sarvam AI saaras:v4 STT in codemix mode with medicine keyterms."""
+    """Call Sarvam AI saaras:v4 STT in codemix mode with automatic language detection."""
     url = f"{settings.SARVAM_BASE_URL.rstrip('/')}/speech-to-text"
     headers = {"api-subscription-key": api_key}
-    # Strip MIME parameters such as ';codecs=opus' rejected by Sarvam's strict MIME check
     clean_mime = (content_type or "audio/webm").split(";")[0].strip().lower()
     if clean_mime == "video/webm":
         clean_mime = "audio/webm"
@@ -446,11 +848,11 @@ async def _sarvam_stt(
     data = {
         "model": settings.SARVAM_STT_MODEL,
         "mode": settings.SARVAM_STT_MODE,
-        "language_code": language,
+        "language_code": "unknown" if auto_detect else language,
         "keyterms": json.dumps(keyterms[:50], ensure_ascii=False),
     }
 
-    async with httpx.AsyncClient(timeout=20.0) as client:
+    async with _http_client(20.0) as client:
         resp = await client.post(url, headers=headers, files=files, data=data)
         if getattr(resp, "status_code", 200) >= 400:
             raise HTTPException(
@@ -459,31 +861,48 @@ async def _sarvam_stt(
             )
         resp.raise_for_status()
         payload = resp.json()
-        return str(payload.get("transcript", "")).strip(), normalize_language(
-            payload.get("language_code") or language
-        )
+        raw_detected = payload.get("language_code")
+        resolved_lang = normalize_language(raw_detected) if raw_detected else language
+        return str(payload.get("transcript", "")).strip(), resolved_lang
 
 
 async def _sarvam_tts(*, api_key: str, text: str, language: str) -> str | None:
-    """Call Sarvam AI bulbul:v4-flash TTS at pace=0.85 for slow elderly read-back."""
+    """Call Sarvam AI TTS (bulbul:v4-flash primary, bulbul:v3 fallback across all 11 languages)."""
     url = f"{settings.SARVAM_BASE_URL.rstrip('/')}/text-to-speech"
     headers = {
         "api-subscription-key": api_key,
         "Content-Type": "application/json",
     }
-    payload = {
-        "text": text[:2500],
-        "language_code": language,
-        "model": settings.SARVAM_TTS_MODEL,
-        "speaker": SPEAKER_BY_LANG.get(language, "ishita_mr_conversational"),
-        "pace": settings.SARVAM_TTS_PACE,
-    }
-    async with httpx.AsyncClient(timeout=20.0) as client:
-        resp = await client.post(url, headers=headers, json=payload)
-        resp.raise_for_status()
-        body = resp.json()
-        audios = body.get("audios") or []
-        return str(audios[0]) if audios else None
+    lang_info = SARVAM_LANGUAGES.get(language, SARVAM_LANGUAGES["en-IN"])
+    candidates = [
+        (settings.SARVAM_TTS_MODEL, lang_info.get("speaker") or "simran_en_conversation"),
+        ("bulbul:v3", "simran"),
+    ]
+    async with _http_client(20.0) as client:
+        last_exc: Exception | None = None
+        for model_name, speaker_name in candidates:
+            payload = {
+                "text": text[:2500],
+                "language_code": language,
+                "model": model_name,
+                "speaker": speaker_name,
+                "pace": settings.SARVAM_TTS_PACE,
+                "output_audio_codec": "mp3",
+                "enable_preprocessing": True,
+            }
+            try:
+                resp = await client.post(url, headers=headers, json=payload)
+                if getattr(resp, "status_code", 200) < 400:
+                    resp.raise_for_status()
+                    body = resp.json()
+                    audios = body.get("audios") or []
+                    if audios:
+                        return str(audios[0])
+            except Exception as exc:
+                last_exc = exc
+        if last_exc:
+            raise last_exc
+    return None
 
 
 async def reverse_geocode_location(
@@ -1058,11 +1477,14 @@ def _execute_agent_tool(
         }
 
     if tool_name == "check_home_pillbox":
-        usual_rows = users_controller.get_elder_usual_medicines(db, elder_id)
+        all_usual = users_controller.get_elder_usual_medicines(db, elder_id)
+        usual_rows = list(all_usual)
         matches = catalog_controller.match_medicines_in_text(db, transcript)
         if matches:
             codes = {medicine.code for medicine in matches}
-            usual_rows = [row for row in usual_rows if row.medicine_code in codes]
+            filtered = [row for row in all_usual if row.medicine_code in codes]
+            if filtered:
+                usual_rows = filtered
         total = sum(row.remaining_tablets for row in usual_rows)
         if language == "ta-IN":
             summary = ", ".join(f"{row.medicine_name}: {row.remaining_tablets}" for row in usual_rows)
@@ -1093,6 +1515,18 @@ def _execute_agent_tool(
             "blocked_items": [],
             "location_address": session.resolved_address,
             "delivery_captain": None,
+            "tool_data": {
+                "total_tablets": total,
+                "medicines": [
+                    {
+                        "code": u.medicine_code,
+                        "name": u.medicine_name,
+                        "remaining_tablets": u.remaining_tablets,
+                        "low_stock": u.remaining_tablets <= 3,
+                    }
+                    for u in usual_rows
+                ],
+            },
             "default_reply": f"மொத்தம் {total} மாத்திரைகள் உள்ளன. {summary}" if language == "ta-IN" else _pick_lang_text(
                 language,
                 mr=f"एकूण {total} गोळ्या शिल्लक आहेत. {summary_mr}",
@@ -1142,11 +1576,126 @@ def _execute_agent_tool(
         }
 
     if tool_name == "search_catalog":
-        q = str(tool_args.get("query") or "")
+        q = str(tool_args.get("query") or "").strip()
         hits = catalog_controller.list_medicines(db, query=q, include_blocked=False, language=language)
-        summary = ", ".join(f"{m.name} (₹{int(m.price_inr)})" for m in hits[:5])
+        structured_hits = [
+            {
+                "code": m.code,
+                "name": m.name,
+                "generic_name": m.generic_name,
+                "category": m.category,
+                "schedule": m.schedule,
+                "unit_label": m.unit_label,
+                "price_inr": m.price_inr,
+                "in_stock": m.in_stock,
+            }
+            for m in hits[:10]
+        ]
+        summary = ", ".join(f"{m.name} ({m.generic_name}, ₹{int(m.price_inr)})" for m in hits[:5])
         return {
             "intent": "CATALOG_SEARCH",
+            "tool_used": tool_name,
+            "call_state": session.call_state,
+            "ui_action": "OPEN_SEARCH",
+            "search_query": q,
+            "hang_up": False,
+            "order": order_obj,
+            "comparison": None,
+            "matched_medicines": [m.name for m in hits[:5]],
+            "blocked_items": [],
+            "location_address": session.resolved_address,
+            "delivery_captain": None,
+            "tool_data": {"query": q, "count": len(hits), "matches": structured_hits},
+            "default_reply": _pick_lang_text(
+                language,
+                mr=f"उपलब्ध औषधे: {summary}." if summary else "या नावाचे कोणतेही औषध सापडले नाही.",
+                hi=f"उपलब्ध दवाइयां: {summary}।" if summary else "इस नाम की कोई दवाई नहीं मिली।",
+                en=f"I searched our catalog for '{q}': {summary}." if summary else f"No matching medicines found for '{q}'.",
+            ),
+        }
+
+    if tool_name == "compare_pharmacy_prices":
+        raw_names = [str(n).strip() for n in (tool_args.get("medicine_names") or []) if str(n).strip()]
+        pairs: list[tuple[str, int]] = []
+        matched_meds_list: list[MedicineCatalog] = []
+        for raw in raw_names:
+            try:
+                med = catalog_controller.get_medicine_or_404(db, raw)
+                matched_meds_list.append(med)
+            except HTTPException:
+                for m in catalog_controller.match_medicines_in_text(db, raw):
+                    matched_meds_list.append(m)
+        seen_codes: set[str] = set()
+        for m in matched_meds_list:
+            if m.code not in seen_codes:
+                seen_codes.add(m.code)
+                pairs.append((m.code, 1))
+        if not pairs and raw_names:
+            for m in catalog_controller.list_medicines(db, query=raw_names[0], include_blocked=False)[:2]:
+                if m.code not in seen_codes:
+                    seen_codes.add(m.code)
+                    pairs.append((m.code, 1))
+        if not pairs:
+            return {
+                "intent": "CATALOG_SEARCH",
+                "tool_used": tool_name,
+                "call_state": session.call_state,
+                "ui_action": "OPEN_SEARCH",
+                "search_query": " ".join(raw_names),
+                "hang_up": False,
+                "order": order_obj,
+                "comparison": None,
+                "matched_medicines": [],
+                "blocked_items": [],
+                "location_address": session.resolved_address,
+                "delivery_captain": None,
+                "tool_data": {"quotes": [], "message": "No matching medicines found to compare."},
+                "default_reply": "Tell me which medicine brand or code you want me to price-compare.",
+            }
+        comparison = catalog_controller.compare_pharmacy_prices(db, pairs)
+        quotes_data = [
+            {
+                "pharmacy_id": q.pharmacy_id,
+                "pharmacy_name": q.pharmacy_name,
+                "distance_km": q.distance_km,
+                "total_inr": q.total_inr,
+                "items": [{"name": it.medicine_name, "unit_price": it.unit_price_inr} for it in q.items],
+            }
+            for q in comparison.quotes
+        ]
+        return {
+            "intent": "COMPARE_PHARMACIES",
+            "tool_used": tool_name,
+            "call_state": session.call_state,
+            "ui_action": "SHOW_COMPARISON",
+            "hang_up": False,
+            "order": order_obj,
+            "comparison": comparison,
+            "matched_medicines": [m.name for m in matched_meds_list],
+            "blocked_items": [],
+            "location_address": session.resolved_address,
+            "delivery_captain": None,
+            "tool_data": {
+                "min_price_inr": comparison.min_price_inr,
+                "max_price_inr": comparison.max_price_inr,
+                "lowest_pharmacy": comparison.lowest_pharmacy_name,
+                "quotes": quotes_data,
+            },
+            "default_reply": (
+                f"Prices range from ₹{int(comparison.min_price_inr)} to ₹{int(comparison.max_price_inr)}; "
+                f"{comparison.lowest_pharmacy_name} is lowest at ₹{int(comparison.min_price_inr)}."
+            ),
+        }
+
+    if tool_name == "inspect_customer_workspace":
+        from app.modules.workspace.model import HealthEntry, Routine
+        elder = users_controller.get_elder_or_404(db, elder_id)
+        usual_rows = users_controller.get_elder_usual_medicines(db, elder_id)
+        routines = list(db.scalars(select(Routine).where(Routine.elder_id == elder_id).order_by(Routine.at)))
+        entries = list(db.scalars(select(HealthEntry).where(HealthEntry.elder_id == elder_id).order_by(HealthEntry.id.desc()).limit(6)))
+        all_orders = orders_controller.list_orders(db, elder_id=elder_id)
+        return {
+            "intent": "WORKSPACE_INSPECTED",
             "tool_used": tool_name,
             "call_state": session.call_state,
             "ui_action": None,
@@ -1155,14 +1704,228 @@ def _execute_agent_tool(
             "comparison": None,
             "matched_medicines": [],
             "blocked_items": [],
+            "location_address": session.resolved_address or elder.address,
+            "delivery_captain": None,
+            "tool_data": {
+                "profile": {
+                    "name": elder.name,
+                    "address": elder.address,
+                    "preferred_language": elder.preferred_language,
+                    "trusted_pharmacy": elder.trusted_pharmacy.name,
+                },
+                "medicine_box": [
+                    {"code": u.medicine_code, "name": u.medicine_name, "remaining_tablets": u.remaining_tablets, "unit_label": u.unit_label}
+                    for u in usual_rows
+                ],
+                "reminders": [{"id": r.id, "code": r.code, "at": r.at, "quantity": r.quantity} for r in routines],
+                "recent_entries": [{"kind": e.kind, "description": e.description} for e in entries],
+                "draft_cart": (
+                    {
+                        "order_id": order_obj.id,
+                        "order_number": order_obj.order_number,
+                        "payment_method": order_obj.payment_method.value,
+                        "total_inr": order_obj.total_amount_inr,
+                        "items": [{"code": i.medicine_code, "name": i.medicine_name, "qty": i.quantity, "price": i.line_total_inr} for i in order_obj.items],
+                    }
+                    if order_obj
+                    else None
+                ),
+                "recent_orders": [
+                    {"id": o.id, "order_number": o.order_number, "status": o.status.value, "total_inr": o.total_amount_inr, "captain": o.delivery_captain}
+                    for o in all_orders[:4]
+                ],
+            },
+            "default_reply": f"Loaded workspace details for {elder.name}.",
+        }
+
+    if tool_name == "manage_draft_cart":
+        from app.modules.orders.model import PaymentMethod
+        from app.modules.orders.schema import OrderDraftPatchIn
+        action = str(tool_args.get("action") or "view").lower()
+        if action == "order_usual":
+            return _execute_agent_tool(
+                db, tool_name="order_usual_medicines", tool_args={}, session=session,
+                elder_id=elder_id, elder_address=elder_address, pharmacy_name=pharmacy_name,
+                transcript=transcript, language=language,
+            )
+        if action == "add":
+            return _execute_agent_tool(
+                db,
+                tool_name="add_medicines_to_draft",
+                tool_args={"medicine_names": tool_args.get("medicine_names") or []},
+                session=session, elder_id=elder_id, elder_address=elder_address,
+                pharmacy_name=pharmacy_name, transcript=transcript, language=language,
+            )
+        if action == "remove" and order_obj and order_obj.status == OrderStatus.DRAFT:
+            remove_ids = [str(x).strip() for x in (tool_args.get("remove_names") or []) if str(x).strip()]
+            updated_draft, removed_names = orders_controller.remove_items_from_draft(db, order_obj.id, identifiers=remove_ids)
+            return {
+                "intent": "CART_UPDATED",
+                "tool_used": tool_name,
+                "call_state": session.call_state if updated_draft.items else STATE_IDLE,
+                "ui_action": "SHOW_DRAFT" if updated_draft.items else None,
+                "hang_up": False,
+                "order": updated_draft,
+                "comparison": _compare_order_across_pharmacies(db, updated_draft) if updated_draft.items else None,
+                "matched_medicines": [],
+                "blocked_items": [],
+                "location_address": session.resolved_address,
+                "delivery_captain": None,
+                "tool_data": {
+                    "removed": removed_names,
+                    "remaining_items": [{"code": i.medicine_code, "name": i.medicine_name, "qty": i.quantity} for i in updated_draft.items],
+                    "total_inr": updated_draft.total_amount_inr,
+                },
+                "default_reply": (
+                    f"Removed {', '.join(removed_names)} from your draft cart."
+                    if removed_names
+                    else "Those items weren't in your draft cart."
+                ),
+            }
+        if action == "clear" and order_obj and order_obj.status == OrderStatus.DRAFT:
+            updated_draft, removed_names = orders_controller.remove_items_from_draft(db, order_obj.id, clear_all=True)
+            session.call_state = STATE_IDLE
+            db.commit()
+            return {
+                "intent": "CART_CLEARED",
+                "tool_used": tool_name,
+                "call_state": STATE_IDLE,
+                "ui_action": None,
+                "hang_up": False,
+                "order": updated_draft,
+                "comparison": None,
+                "matched_medicines": [],
+                "blocked_items": [],
+                "location_address": session.resolved_address,
+                "delivery_captain": None,
+                "tool_data": {"cleared": removed_names},
+                "default_reply": "Cleared all items from your draft cart.",
+            }
+        if action == "set_payment" and order_obj and order_obj.status == OrderStatus.DRAFT:
+            raw_pm = str(tool_args.get("payment_method") or "CASH_ON_DELIVERY").upper()
+            pm = PaymentMethod.UPI_ON_DELIVERY if "UPI" in raw_pm else PaymentMethod.CASH_ON_DELIVERY
+            updated_draft = orders_controller.patch_draft_order(db, order_obj.id, OrderDraftPatchIn(payment_method=pm))
+            return {
+                "intent": "CART_UPDATED",
+                "tool_used": tool_name,
+                "call_state": session.call_state,
+                "ui_action": "SHOW_DRAFT",
+                "hang_up": False,
+                "order": updated_draft,
+                "comparison": _compare_order_across_pharmacies(db, updated_draft) if updated_draft.items else None,
+                "matched_medicines": [],
+                "blocked_items": [],
+                "location_address": session.resolved_address,
+                "delivery_captain": None,
+                "tool_data": {"payment_method": updated_draft.payment_method.value, "total_inr": updated_draft.total_amount_inr},
+                "default_reply": f"Updated your draft payment preference to {updated_draft.payment_method.value.replace('_', ' ').title()}.",
+            }
+        # View cart
+        items_data = [{"code": i.medicine_code, "name": i.medicine_name, "qty": i.quantity, "price": i.line_total_inr} for i in (order_obj.items if order_obj else [])]
+        return {
+            "intent": "VIEW_CART",
+            "tool_used": tool_name,
+            "call_state": session.call_state,
+            "ui_action": "SHOW_DRAFT" if items_data else None,
+            "hang_up": False,
+            "order": order_obj,
+            "comparison": _compare_order_across_pharmacies(db, order_obj) if items_data else None,
+            "matched_medicines": [],
+            "blocked_items": [],
             "location_address": session.resolved_address,
             "delivery_captain": None,
-            "default_reply": _pick_lang_text(
-                language,
-                mr=f"उपलब्ध औषधे: {summary}." if summary else "या नावाचे कोणतेही औषध सापडले नाही.",
-                hi=f"उपलब्ध दवाइयां: {summary}।" if summary else "इस नाम की कोई दवाई नहीं मिली।",
-                en=f"Available matches: {summary}." if summary else "No matching non-restricted medicines found.",
+            "tool_data": {"items": items_data, "total_inr": order_obj.total_amount_inr if order_obj else 0},
+            "default_reply": f"Your draft has {len(items_data)} item(s)." if items_data else "Your draft cart is currently empty.",
+        }
+
+    if tool_name == "manage_reminders":
+        from app.modules.workspace.model import Routine
+        action = str(tool_args.get("action") or "list").lower()
+        usual_rows = users_controller.get_elder_usual_medicines(db, elder_id)
+        names_map = {m.medicine_code: m.medicine_name for m in usual_rows}
+        if action == "add":
+            med_name = str(tool_args.get("medicine_name") or "").strip()
+            at = str(tool_args.get("time_hhmm") or "08:00").strip()
+            qty = max(1, min(99, int(tool_args.get("quantity") or 1)))
+            matches = catalog_controller.match_medicines_in_text(db, med_name)
+            box_codes = {m.medicine_code for m in usual_rows}
+            target_med = next((m for m in matches if m.code in box_codes), None)
+            if not target_med:
+                return {
+                    "intent": "REMINDER_CLARIFY",
+                    "tool_used": tool_name,
+                    "call_state": session.call_state,
+                    "ui_action": "OPEN_REMINDERS",
+                    "hang_up": False,
+                    "order": order_obj,
+                    "comparison": None,
+                    "matched_medicines": [],
+                    "blocked_items": [],
+                    "location_address": session.resolved_address,
+                    "delivery_captain": None,
+                    "tool_data": {"error": "Medicine not found in customer box", "available_box": list(names_map.values())},
+                    "default_reply": f"Please pick a medicine from your box: {', '.join(names_map.values()) or 'none recorded yet'}.",
+                }
+            if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", at):
+                at = "08:00"
+            existing = db.scalar(select(Routine).where(Routine.elder_id == elder_id, Routine.code == target_med.code, Routine.at == at))
+            if not existing:
+                db.add(Routine(elder_id=elder_id, code=target_med.code, at=at, quantity=qty))
+                db.commit()
+        elif action == "delete" and tool_args.get("routine_id"):
+            r_obj = db.get(Routine, int(tool_args["routine_id"]))
+            if r_obj and r_obj.elder_id == elder_id:
+                db.delete(r_obj)
+                db.commit()
+        rows = list(db.scalars(select(Routine).where(Routine.elder_id == elder_id).order_by(Routine.at)))
+        reminders_data = [{"id": r.id, "code": r.code, "medicine": names_map.get(r.code, r.code), "at": r.at, "quantity": r.quantity} for r in rows]
+        return {
+            "intent": "ROUTINE",
+            "tool_used": tool_name,
+            "call_state": session.call_state,
+            "ui_action": "OPEN_REMINDERS",
+            "hang_up": False,
+            "order": order_obj,
+            "comparison": None,
+            "matched_medicines": [],
+            "blocked_items": [],
+            "location_address": session.resolved_address,
+            "delivery_captain": None,
+            "tool_data": {"reminders": reminders_data},
+            "default_reply": (
+                "Scheduled reminders: " + ", ".join(f"{r['medicine']} at {r['at']}" for r in reminders_data)
+                if reminders_data
+                else "You have no scheduled reminders yet."
             ),
+        }
+
+    if tool_name == "open_ui_panel":
+        panel_type = str(tool_args.get("panel_type") or "MedicineSearchPanel")
+        q = str(tool_args.get("query") or "").strip() or None
+        action_map = {
+            "MedicineSearchPanel": "OPEN_SEARCH",
+            "MedicineBoxPanel": "HIGHLIGHT_PILLBOX",
+            "OrderPreviewPanel": "SHOW_DRAFT",
+            "OrderTrackingPanel": "SHOW_TRACKING",
+            "ReminderPanel": "OPEN_REMINDERS",
+            "PrescriptionViewer": "OPEN_PRESCRIPTIONS",
+            "FamilySharingPanel": "OPEN_FAMILY",
+        }
+        return {
+            "intent": "OPEN_PANEL",
+            "tool_used": tool_name,
+            "call_state": session.call_state,
+            "ui_action": action_map.get(panel_type, "OPEN_SEARCH"),
+            "search_query": q,
+            "hang_up": False,
+            "order": order_obj,
+            "comparison": None,
+            "matched_medicines": [],
+            "blocked_items": [],
+            "location_address": session.resolved_address,
+            "delivery_captain": None,
+            "tool_data": {"opened_panel": panel_type, "query": q},
+            "default_reply": f"Opened {panel_type.replace('Panel', '')} on your screen.",
         }
 
     if tool_name == "check_pending_substitutions":
@@ -1199,6 +1962,65 @@ def _execute_agent_tool(
             "default_reply": msg,
         }
 
+    if tool_name == "record_medicine_intake":
+        med_names = [str(n).strip() for n in (tool_args.get("medicine_names") or []) if str(n).strip()]
+        qty_raw = tool_args.get("quantity") or 1
+        try:
+            qty = max(1, min(20, int(qty_raw)))
+        except (TypeError, ValueError):
+            qty = 1
+        matched_codes: list[str] = []
+        for raw_name in med_names:
+            for med in catalog_controller.match_medicines_in_text(db, raw_name):
+                if med.code not in matched_codes:
+                    matched_codes.append(med.code)
+        intake = log_medicine_intake(
+            db,
+            elder_id,
+            medicine_codes=matched_codes or None,
+            quantity=qty,
+            note=transcript,
+        )
+        if not intake["updated"]:
+            dep_names = ", ".join(d["medicine_name"] for d in intake["depleted"])
+            msg = (
+                f"Recorded your note, though {dep_names} already has 0 tablets remaining in your medicine box. Would you like to order a refill?"
+                if dep_names
+                else "Your home medicine box does not have any active medicines to deduct."
+            )
+            return {
+                "intent": "BOX_DEPLETED" if dep_names else "PILLBOX_EMPTY",
+                "tool_used": tool_name,
+                "call_state": session.call_state,
+                "ui_action": "HIGHLIGHT_PILLBOX",
+                "hang_up": False,
+                "order": order_obj,
+                "comparison": None,
+                "matched_medicines": [],
+                "blocked_items": [],
+                "location_address": session.resolved_address,
+                "delivery_captain": None,
+                "default_reply": msg,
+            }
+        summary = ", ".join(
+            f"{item['medicine_name']} ({item['remaining_tablets']} left)"
+            for item in intake["updated"]
+        )
+        return {
+            "intent": "BOX_UPDATED",
+            "tool_used": tool_name,
+            "call_state": session.call_state,
+            "ui_action": "HIGHLIGHT_PILLBOX",
+            "hang_up": False,
+            "order": order_obj,
+            "comparison": None,
+            "matched_medicines": [item["medicine_name"] for item in intake["updated"]],
+            "blocked_items": [],
+            "location_address": session.resolved_address,
+            "delivery_captain": None,
+            "default_reply": f"Recorded today's intake and reduced your available medicine stock: {summary}.",
+        }
+
     return {
         "intent": "UNRECOGNIZED",
         "tool_used": None,
@@ -1230,6 +2052,7 @@ async def _run_openrouter_agent(
     pharmacy_name: str,
     transcript: str,
     language: str,
+    english_transcript: str | None = None,
 ) -> dict[str, Any] | None:
     """Invoke OpenRouter with real backend tools so the call is genuinely agentic."""
     order_obj = (
@@ -1243,28 +2066,30 @@ async def _run_openrouter_agent(
         else []
     )
 
+    lang_name = SARVAM_LANGUAGES.get(language, SARVAM_LANGUAGES["en-IN"])["name"]
     system_prompt = (
-        "You are Sahayak, a warm, respectful two-sided voice call assistant for elderly Indians (65+) in Nagpur. "
-        "You MUST operate the backend strictly via tool calls following this 5-step call protocol:\n"
+        "You are Sahayak, a truly agentic pharmacy and medicine care assistant. "
+        "Speak naturally and concisely in 1-3 short spoken sentences with no scripts or robotic templates. "
+        "CRITICAL RULES FOR EXPLORING & ANSWERING ACCURATELY:\n"
+        "1. QUESTIONS vs ORDERS: If the user is ASKING about a medicine or composition (e.g., 'Can I get paracetamol today?', 'Do you have...', 'I am asking about Paracetamol not Dolo 650'), DO NOT call add_medicines_to_draft! Call search_catalog (and compare_pharmacy_prices if helpful) to inspect all exact options (both generic Acetaminophen/Paracetamol items and brands like Crocin Advance 500mg or Dolo 650mg), explain the actual options transparently, and ask which one they prefer.\n"
+        "2. CORRECTIONS & CART EDITS: If a user corrects you or says they did not want an item in the draft cart (like Dolo 650), call manage_draft_cart(action='remove', remove_names=[...]) immediately AND search_catalog for what they actually asked about.\n"
+        "3. EXPLORE THE APP: Use inspect_customer_workspace, search_catalog, compare_pharmacy_prices, manage_draft_cart, manage_reminders, check_home_pillbox, record_medicine_intake, check_order_status, and open_ui_panel so the screen panel stays synced with the conversation.\n"
+        "4. ORDERING FLOW (when user actually requests to order/buy): Step 1 add_medicines_to_draft -> Step 2 search_nearby_pharmacies -> Step 4 request_gps_location / fetch_fallback_address -> Step 5 lock_order_and_hangup ONLY when awaiting_address_confirm=true and user explicitly says yes. NEVER give medical advice or prescribe.\n"
         f"- Current call_state: {session.call_state}\n"
         f"- Current draft cart: {json.dumps(cart_summary)}\n"
-        f"- Location fetched: {session.resolved_address or 'NONE'} | awaiting_address_confirm: {session.awaiting_address_confirm} | location_confirmed: {session.location_confirmed}\n"
-        "PROTOCOL:\n"
-        "1. When user asks for any medicine -> call add_medicines_to_draft (or order_usual_medicines for regular/usual). NEVER prescribe or give medical advice; ask: 'If you don't mind, please tell me what happened, or should I just move forward?'\n"
-        "2. When in ASK_SYMPTOM_OR_PROCEED and user says 'move forward' OR describes symptoms -> call search_nearby_pharmacies (pass symptom_note if they described symptoms).\n"
-        "3. In CART_AND_LOCK_PROMPT -> share exact price range and cheapest pharmacy, ask 'Would you like to lock this or add something else to your cart?'. If they add medicine, call add_medicines_to_draft.\n"
-        "4. When user wants to lock/ship -> call request_gps_location (unless awaiting_address_confirm is already true). If awaiting_address_confirm is false and user says yes to fetch location -> call fetch_fallback_address.\n"
-        "5. ONLY when awaiting_address_confirm is true and user confirms ('yes'/'haan'/'ho'/'correct') -> call lock_order_and_hangup.\n"
-        "6. For pillbox/history/status/catalog/substitution questions -> call the corresponding check_* tool.\n"
-        f"LANGUAGE RULE: Respond strictly in ONE language ({language}) in natural human conversational speech. "
-        "For hi-IN, speak natural Hindi (using everyday medicine names like Telma 40, Dolo 650, Captain Rajesh). "
-        "For mr-IN, speak natural Marathi. NEVER append parenthetical English translations like '(how can I help you)'."
+        f"- Location fetched: {session.resolved_address or 'NONE'} | awaiting_address_confirm: {session.awaiting_address_confirm}\n"
+        f"LANGUAGE RULE: Understand any of 11 Indian languages natively, and respond strictly and naturally in {lang_name} ({language}). Never say 'Namaste' unless the user greets with it first."
     )
 
     history = _load_history(session)
     messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
     messages.extend(history)
-    messages.append({"role": "user", "content": transcript})
+    user_turn_msg = (
+        f"{transcript}\n[English meaning: {english_transcript}]"
+        if english_transcript and english_transcript.strip() and english_transcript != transcript
+        else transcript
+    )
+    messages.append({"role": "user", "content": user_turn_msg})
 
     url = f"{settings.OPENROUTER_BASE_URL.rstrip('/')}/chat/completions"
     headers = {
@@ -1275,58 +2100,121 @@ async def _run_openrouter_agent(
     }
 
     for model_id in (settings.OPENROUTER_MODEL, settings.OPENROUTER_FALLBACK_MODEL):
-        payload = {
-            "model": model_id,
-            "max_tokens": 350,
-            "temperature": 0.2,
-            "messages": messages,
-            "tools": AGENT_TOOLS,
-            "tool_choice": "auto",
-        }
+        loop_messages = list(messages)
+        merged_state: dict[str, Any] | None = None
+        tools_invoked: list[str] = []
         try:
-            async with httpx.AsyncClient(timeout=12.0) as client:
-                resp = await client.post(url, headers=headers, json=payload)
-                resp.raise_for_status()
-                choice_msg = resp.json()["choices"][0]["message"]
-                tool_calls = choice_msg.get("tool_calls") or []
+            async with _http_client(16.0) as client:
+                for _hop in range(4):
+                    payload = {
+                        "model": model_id,
+                        "max_tokens": 280,
+                        "temperature": 0.25,
+                        "reasoning": {"effort": "none"},
+                        "messages": loop_messages,
+                        "tools": AGENT_TOOLS,
+                        "tool_choice": "auto",
+                    }
+                    resp = await client.post(url, headers=headers, json=payload)
+                    resp.raise_for_status()
+                    choice_msg = resp.json()["choices"][0]["message"]
+                    tool_calls = choice_msg.get("tool_calls") or []
 
-                if not tool_calls:
-                    # If LLM didn't invoke a tool when in a deterministic state transition, let deterministic fallback inspect
-                    text_reply = str(choice_msg.get("content") or "").strip()
-                    if text_reply and session.call_state == STATE_IDLE and not catalog_controller.match_medicines_in_text(db, transcript):
-                        return {
-                            "intent": "CONVERSATION",
-                            "tool_used": None,
-                            "call_state": session.call_state,
-                            "ui_action": None,
-                            "hang_up": False,
-                            "order": order_obj,
-                            "comparison": None,
-                            "matched_medicines": [],
-                            "blocked_items": [],
-                            "location_address": session.resolved_address,
-                            "delivery_captain": None,
-                            "default_reply": text_reply,
+                    if not tool_calls:
+                        text_reply = str(choice_msg.get("content") or "").strip()
+                        if merged_state is not None:
+                            if text_reply:
+                                merged_state["default_reply"] = text_reply
+                            if tools_invoked:
+                                merged_state["tool_used"] = " -> ".join(dict.fromkeys(tools_invoked))
+                            return merged_state
+
+                        match_source = english_transcript or transcript
+                        has_indic_med_cue = bool(
+                            re.search(
+                                r"पैरासिटामोल|पॅरासिटामॉल|दवाई|दवा|गोली|गोळी|औषध|औषधे|દવા|மருந்து|மாத்திரை|మందు|ওষুধ|ಮందు|മരുന്ന്|ਦਵਾਈ",
+                                transcript.lower(),
+                            )
+                        )
+                        if (
+                            text_reply
+                            and not has_indic_med_cue
+                            and not catalog_controller.match_medicines_in_text(db, match_source)
+                            and _detect_intent(match_source) == "ORDER_MEDICINES"
+                        ):
+                            return {
+                                "intent": "CONVERSATION",
+                                "tool_used": None,
+                                "call_state": session.call_state,
+                                "ui_action": None,
+                                "search_query": None,
+                                "hang_up": False,
+                                "order": order_obj,
+                                "comparison": None,
+                                "matched_medicines": [],
+                                "blocked_items": [],
+                                "location_address": session.resolved_address,
+                                "delivery_captain": None,
+                                "default_reply": text_reply,
+                            }
+                        return None
+
+                    loop_messages.append(choice_msg)
+                    for tc in tool_calls[:4]:
+                        fn_name = str(tc["function"]["name"])
+                        raw_args = tc["function"].get("arguments") or "{}"
+                        fn_args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
+                        exec_res = _execute_agent_tool(
+                            db,
+                            tool_name=fn_name,
+                            tool_args=fn_args,
+                            session=session,
+                            elder_id=elder_id,
+                            elder_address=elder_address,
+                            pharmacy_name=pharmacy_name,
+                            transcript=transcript,
+                            language=language,
+                        )
+                        tools_invoked.append(fn_name)
+                        if merged_state is None:
+                            merged_state = dict(exec_res)
+                        else:
+                            for keep_key in ("order", "comparison", "ui_action", "search_query", "location_address", "delivery_captain"):
+                                if exec_res.get(keep_key) is not None:
+                                    merged_state[keep_key] = exec_res[keep_key]
+                            for list_key in ("matched_medicines", "blocked_items"):
+                                if exec_res.get(list_key):
+                                    merged_state[list_key] = exec_res[list_key]
+                            merged_state["hang_up"] = bool(merged_state.get("hang_up") or exec_res.get("hang_up"))
+                            merged_state["call_state"] = exec_res.get("call_state", merged_state["call_state"])
+                            merged_state["intent"] = exec_res.get("intent", merged_state["intent"])
+                            merged_state["default_reply"] = exec_res.get("default_reply", merged_state["default_reply"])
+
+                        observation = exec_res.get("tool_data") or {
+                            "intent": exec_res.get("intent"),
+                            "ui_action": exec_res.get("ui_action"),
+                            "call_state": exec_res.get("call_state"),
+                            "matched_medicines": exec_res.get("matched_medicines"),
+                            "blocked_items": [b.medicine_name for b in (exec_res.get("blocked_items") or [])],
+                            "order_items": [
+                                {"name": i.medicine_name, "qty": i.quantity, "price": i.line_total_inr}
+                                for i in (exec_res["order"].items if exec_res.get("order") else [])
+                            ],
+                            "reply_summary": exec_res.get("default_reply"),
                         }
-                    return None
+                        loop_messages.append(
+                            {
+                                "role": "tool",
+                                "tool_call_id": str(tc.get("id") or fn_name),
+                                "content": json.dumps(observation, ensure_ascii=False),
+                            }
+                        )
 
-                first_call = tool_calls[0]
-                fn_name = str(first_call["function"]["name"])
-                raw_args = first_call["function"].get("arguments") or "{}"
-                fn_args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
-
-                exec_res = _execute_agent_tool(
-                    db,
-                    tool_name=fn_name,
-                    tool_args=fn_args,
-                    session=session,
-                    elder_id=elder_id,
-                    elder_address=elder_address,
-                    pharmacy_name=pharmacy_name,
-                    transcript=transcript,
-                    language=language,
-                )
-                return exec_res
+                    # Terminal lock & hangup stops immediately without extra LLM turn
+                    if merged_state and merged_state.get("hang_up"):
+                        return merged_state
+                if merged_state is not None:
+                    return merged_state
         except Exception:
             continue
     return None
@@ -1485,10 +2373,7 @@ def _run_deterministic_step(
         "blocked_items": [],
         "location_address": session.resolved_address,
         "delivery_captain": None,
-        "default_reply": (
-            "Please tell me which medicine you need, such as 'I need Telma 40 and Dolo 650', "
-            "or ask 'Mere paas kitni goliya bachi hai?'."
-        ),
+        "default_reply": "Tell me which medicine you would like, or ask to check your home medicine box or order status.",
     }
 
 
@@ -1578,6 +2463,56 @@ def _build_status_readback(language: str, order: Order | None, pharmacy_name: st
     )
 
 
+async def _generate_interactive_greeting(
+    *,
+    language: str,
+    sarvam_key: str,
+    openrouter_key: str,
+) -> str:
+    """Create a natural, non-templated opening greeting starting in English or requested Sarvam language."""
+    lang_name = SARVAM_LANGUAGES.get(language, SARVAM_LANGUAGES["en-IN"])["name"]
+    base_greeting = "Hello! I'm Sahayak, your care assistant. How can I help with your medicines or daily health today?"
+
+    if openrouter_key:
+        url = f"{settings.OPENROUTER_BASE_URL.rstrip('/')}/chat/completions"
+        headers = {
+            "Authorization": f"Bearer {openrouter_key}",
+            "Content-Type": "application/json",
+            "HTTP-Referer": "https://sahayak.local",
+            "X-Title": "Sahayak Interactive Voice",
+        }
+        payload = {
+            "model": settings.OPENROUTER_MODEL,
+            "max_tokens": 75,
+            "temperature": 0.4,
+            "reasoning": {"effort": "none"},
+            "messages": [
+                {
+                    "role": "system",
+                    "content": (
+                        f"You are Sahayak, a warm voice pharmacy & medicine assistant speaking in {lang_name} ({language}). "
+                        "Give a short, natural, friendly opening greeting in 1-2 short sentences inviting the user to speak. "
+                        "Do NOT mention 'Namaste', 'नमस्ते', or 'नमस्कार', do NOT mention any person's name, and do NOT mention Apollo or specific store names."
+                    ),
+                },
+                {"role": "user", "content": "Call connected. Say hello and ask how you can help."},
+            ],
+        }
+        try:
+            async with _http_client(8.0) as client:
+                resp = await client.post(url, headers=headers, json=payload)
+                if resp.is_success:
+                    text = str(resp.json()["choices"][0]["message"].get("content") or "").strip()
+                    if text:
+                        return text
+        except Exception:
+            pass
+
+    if language != "en-IN" and sarvam_key:
+        return await translate_turn(base_greeting, "en-IN", language, sarvam_key)
+    return base_greeting
+
+
 async def handle_voice_greet(
     db: Session,
     *,
@@ -1585,21 +2520,20 @@ async def handle_voice_greet(
     elder_id: int,
     language: str,
 ) -> VoiceTurnOut:
-    """Initiate a two-sided call with an opening greeting from Sahayak."""
+    """Initiate an interactive two-sided call starting in English (or requested language) across all 11 Sarvam languages."""
     elder = users_controller.get_elder_or_404(db, elder_id)
-    lang = normalize_language(language or elder.preferred_language)
+    req_raw = (language or "").strip()
+    lang = "en-IN" if req_raw.lower() in {"", "auto"} else normalize_language(req_raw or elder.preferred_language)
     api_key = _effective_sarvam_key()
     openrouter_key = _effective_openrouter_key()
 
     session = _get_or_create_call_session(db, session_id=session_id, elder_id=elder.id)
-    if lang == "ta-IN":
-        greeting = "வணக்கம். நான் சகாயக். எந்த மருந்து வேண்டும் அல்லது எத்தனை மாத்திரை உள்ளது என்று கேளுங்கள்."
-    elif lang == "mr-IN":
-        greeting = f"नमस्कार {elder.name.split()[0]} आजी! मी सहाय्यक बोलतेय. आज तुम्हाला कोणते औषध हवे आहे?"
-    elif lang == "hi-IN":
-        greeting = f"नमस्ते {elder.name.split()[0]} जी! मैं सहायक बोल रही हूँ। बताइए, आज आपको कौन सी दवाई चाहिए?"
-    else:
-        greeting = f"Namaste {elder.name.split()[0]} ji! I am Sahayak. Tell me which medicine you need today."
+    session.active_language = lang
+    greeting = await _generate_interactive_greeting(
+        language=lang,
+        sarvam_key=api_key,
+        openrouter_key=openrouter_key,
+    )
 
     _append_history(session, "assistant", greeting)
     db.commit()
@@ -1733,7 +2667,8 @@ async def handle_voice_turn(
 ) -> VoiceTurnOut:
     """Process a voice turn across Sarvam STT/TTS, OpenRouter agentic tools, and 5-step call."""
     elder = users_controller.get_elder_or_404(db, elder_id)
-    lang = normalize_language(language or elder.preferred_language)
+    req_language = (language or "").strip()
+    lang = normalize_language(req_language or elder.preferred_language)
     api_key = _effective_sarvam_key()
     openrouter_key = _effective_openrouter_key()
 
@@ -1741,18 +2676,20 @@ async def handle_voice_turn(
     mode_status = LIVE_STATUS if api_key else SIMULATION_STATUS
     brain_mode = "OPENROUTER_LIVE" if openrouter_key else "BUILTIN_STATE_MACHINE"
     resolved_transcript = (transcript or "").strip()
+    stt_detected_lang: str | None = None
 
     if audio_bytes and not resolved_transcript:
         if api_key:
             try:
                 keyterms = catalog_controller.get_medicine_keyterms(db)
-                resolved_transcript, _detected_lang = await _sarvam_stt(
+                resolved_transcript, stt_detected_lang = await _sarvam_stt(
                     api_key=api_key,
                     audio_bytes=audio_bytes,
                     filename=audio_filename or "audio.webm",
                     content_type=audio_content_type or "audio/webm",
                     language=lang,
                     keyterms=keyterms,
+                    auto_detect=True,
                 )
             except HTTPException:
                 raise
@@ -1826,45 +2763,98 @@ async def handle_voice_turn(
     # Active 5-Step Agentic Call when session_id is provided
     if session_id:
         session = _get_or_create_call_session(db, session_id=session_id, elder_id=elder.id)
-        spoken_language = lang
-        original = resolved_transcript
-        if lang in TRANSLATED_LOCALES:
-            resolved_transcript = await translate_turn(original, lang, "en-IN", api_key)
-            lang = "en-IN"
-        result = workspace_turn(db, session, elder, resolved_transcript, lang)
-        intent = _detect_intent(resolved_transcript)
-        deterministic = intent in {"PILLBOX_CHECK", "TRACK_DELIVERY"} or session.call_state == STATE_4_LOCATION
-        if result is None and openrouter_key and not deterministic:
-            result = await _run_openrouter_agent(
-                db,
-                api_key=openrouter_key,
-                session=session,
-                elder_id=elder.id,
-                elder_address=elder.address,
-                pharmacy_name=elder.trusted_pharmacy.name,
-                transcript=resolved_transcript,
-                language=lang,
-            )
+        # Skip extra /text-lid call when Sarvam STT already returned the detected audio language
+        text_detected_lang = (
+            _explicit_language_request(resolved_transcript)
+            or _heuristic_script_language(resolved_transcript)
+            or _has_transliterated_indic(resolved_transcript)
+        )
+        if not text_detected_lang and not stt_detected_lang:
+            text_detected_lang = await _detect_text_language(resolved_transcript, api_key)
 
-        if result is None:
-            result = _run_deterministic_step(
-                db,
-                session=session,
-                elder_id=elder.id,
-                elder_address=elder.address,
-                pharmacy_name=elder.trusted_pharmacy.name,
-                transcript=resolved_transcript,
-                language=lang,
-            )
+        spoken_language = _resolve_call_language(
+            requested_language=req_language or elder.preferred_language,
+            session=session,
+            stt_detected_lang=stt_detected_lang,
+            text_detected_lang=text_detected_lang,
+            transcript=resolved_transcript,
+        )
+        session.active_language = spoken_language
+        lang = spoken_language
+        original = resolved_transcript
+
+        pending_box = db.get(PendingBoxChange, session.session_id)
+        result = None
+        english_hint: str | None = original if _looks_mostly_english(original) else None
+
+        # Pending single-medicine box confirmation or final address confirmation stays strictly deterministic
+        if pending_box or session.call_state == STATE_4_LOCATION:
+            tool_input = original
+            if spoken_language != "en-IN" and api_key and not _looks_mostly_english(original):
+                tool_input = await translate_turn(original, spoken_language, "en-IN", api_key)
+                english_hint = tool_input
+            result = workspace_turn(db, session, elder, tool_input, spoken_language)
+            if result is None:
+                result = _run_deterministic_step(
+                    db,
+                    session=session,
+                    elder_id=elder.id,
+                    elder_address=elder.address,
+                    pharmacy_name=elder.trusted_pharmacy.name,
+                    transcript=tool_input,
+                    language=spoken_language,
+                )
+        else:
+            # OpenRouter understands all 11 languages directly without extra pre-translation latency
+            if openrouter_key:
+                result = await _run_openrouter_agent(
+                    db,
+                    api_key=openrouter_key,
+                    session=session,
+                    elder_id=elder.id,
+                    elder_address=elder.address,
+                    pharmacy_name=elder.trusted_pharmacy.name,
+                    transcript=original,
+                    language=spoken_language,
+                    english_transcript=english_hint,
+                )
+
+            if result is None:
+                tool_input = original
+                if spoken_language != "en-IN" and api_key and not _looks_mostly_english(original):
+                    tool_input = await translate_turn(original, spoken_language, "en-IN", api_key)
+                result = workspace_turn(db, session, elder, tool_input, "en-IN" if spoken_language != "en-IN" and api_key and not _looks_mostly_english(original) else spoken_language)
+                if result is None and tool_input != original:
+                    result = workspace_turn(db, session, elder, original, spoken_language)
+                if result is None:
+                    result = _run_deterministic_step(
+                        db,
+                        session=session,
+                        elder_id=elder.id,
+                        elder_address=elder.address,
+                        pharmacy_name=elder.trusted_pharmacy.name,
+                        transcript=tool_input,
+                        language=spoken_language,
+                    )
 
         if result.get("ui_action") == "SHOW_DRAFT" and result.get("order") and not result.get("comparison"):
             result["comparison"] = _compare_order_across_pharmacies(db, result["order"])
+
+        explicit_switch = _explicit_language_request(original)
+        if explicit_switch and result.get("intent") == "UNRECOGNIZED":
+            lang_label = SARVAM_LANGUAGES[explicit_switch]["name"]
+            result = {
+                **result,
+                "intent": "LANGUAGE_SWITCHED",
+                "default_reply": f"Sure, I will speak with you in {lang_label} now. How can I help you today?",
+            }
+
         readback_text = str(result["default_reply"])
-        if lang == "ta-IN":
-            intent = result["intent"]
+        if spoken_language == "ta-IN" and not api_key:
+            ta_intent = result["intent"]
             order = result.get("order")
             quotes = result.get("comparison")
-            if intent == "ORDER_LOCKED" and order:
+            if ta_intent == "ORDER_LOCKED" and order:
                 readback_text = f"ஆர்டர் {order.order_number} மருந்தகத்தின் சரிபார்ப்புக்கு அனுப்பப்பட்டது."
             elif result["ui_action"] == "TRIGGER_GPS":
                 readback_text = "சேமித்த முகவரியைப் பயன்படுத்த ஆம் என்று சொல்லுங்கள்."
@@ -1873,12 +2863,13 @@ async def handle_voice_turn(
             elif result["ui_action"] == "SHOW_DRAFT" and order:
                 names = ", ".join(i.medicine_name for i in order.items)
                 readback_text = f"{names} சேர்க்கப்பட்டது. தொடருங்கள் என்று சொல்லுங்கள்."
-            elif intent == "UNRECOGNIZED":
+            elif ta_intent == "UNRECOGNIZED":
                 readback_text = "மருந்தின் பெயரை அல்லது எத்தனை மாத்திரை உள்ளது என்று சொல்லுங்கள்."
-        if spoken_language in TRANSLATED_LOCALES:
+        elif spoken_language != "en-IN" and api_key and _looks_mostly_english(readback_text):
             readback_text = await translate_turn(readback_text, "en-IN", spoken_language, api_key)
-            lang = spoken_language
-            resolved_transcript = original
+
+        lang = spoken_language
+        resolved_transcript = original
         _append_history(session, "user", resolved_transcript)
         _append_history(session, "assistant", readback_text)
 
@@ -1903,6 +2894,8 @@ async def handle_voice_turn(
             )
         )
         db.commit()
+        if result.get("intent") in {"BOX_UPDATED", "BOX_DEPLETED"} or result.get("ui_action") == "HIGHLIGHT_PILLBOX":
+            await hub.publish("box.updated", {"elder_id": elder.id}, elder_id=elder.id)
 
         return VoiceTurnOut(
             voice_mode=voice_mode,
@@ -1915,6 +2908,7 @@ async def handle_voice_turn(
             call_state=str(result["call_state"]),
             ui_action=result["ui_action"],
             tool_used=result.get("tool_used"),
+            search_query=result.get("search_query"),
             hang_up=bool(result.get("hang_up", False)),
             can_voice_place_order=False,
             requires_ui_confirmation=bool(order_obj and order_obj.status == OrderStatus.DRAFT),
@@ -2009,9 +3003,14 @@ async def handle_voice_turn(
         matched_meds = catalog_controller.match_medicines_in_text(db, resolved_transcript)
         if not matched_meds:
             intent = "UNRECOGNIZED"
-            readback_text = (
-                "मला औषधाचे नाव समजले नाही. कृपया 'माझी नेहमीची औषधे पाठवा' किंवा 'Telma 40 आणि Shelcal 500 पाठवा' असे सांगा."
+            readback_text = _pick_lang_text(
+                lang,
+                mr="मला औषधाचे नाव समजले नाही. कृपया औषधाचे नाव पुन्हा सांगा.",
+                hi="मुझे दवाई का नाम समझ नहीं आया। कृपया दवाई का नाम फिर से बताएं।",
+                en="I couldn't catch a medicine name in that message. Tell me which medicine or check you need.",
             )
+            if lang not in {"en-IN", "hi-IN", "mr-IN"} and api_key and _looks_mostly_english(readback_text):
+                readback_text = await translate_turn(readback_text, "en-IN", lang, api_key)
         else:
             order_obj, matched_names, blocked_notices = _add_matched_medicines_to_draft(
                 db,

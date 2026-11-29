@@ -10,7 +10,7 @@ class VoiceTurnJsonIn(BaseModel):
     """JSON body payload for POST /api/voice/turn."""
 
     transcript: str = Field(..., min_length=1)
-    language: str = Field(default="mr-IN")
+    language: str = Field(default="en-IN")
     elder_id: int = Field(default=1)
     session_id: str | None = Field(default=None)
 
@@ -20,7 +20,7 @@ class VoiceGreetIn(BaseModel):
 
     session_id: str = Field(..., min_length=1)
     elder_id: int = Field(default=1)
-    language: str = Field(default="hi-IN")
+    language: str = Field(default="en-IN")
 
 
 class VoiceLocationIn(BaseModel):
@@ -30,7 +30,7 @@ class VoiceLocationIn(BaseModel):
     elder_id: int = Field(default=1)
     latitude: float | None = Field(default=None)
     longitude: float | None = Field(default=None)
-    language: str = Field(default="mr-IN")
+    language: str = Field(default="en-IN")
 
 
 class BlockedMedicineNotice(BaseModel):
@@ -55,6 +55,7 @@ class VoiceTurnOut(BaseModel):
     call_state: str = "IDLE"
     ui_action: str | None = None
     tool_used: str | None = None
+    search_query: str | None = None
     hang_up: bool = False
     can_voice_place_order: bool = False
     requires_ui_confirmation: bool = False

@@ -81,10 +81,28 @@ class QuickRegisterIn(BaseModel):
     city: str = Field(default="Nagpur", min_length=2, max_length=100)
     phone: str = Field(default="+91-98000-00000", min_length=6, max_length=30)
     age: int = Field(default=68, ge=18, le=120)
-    preferred_language: str = Field(default="mr-IN")
+    preferred_language: str = Field(default="en-IN")
     license_number: str | None = None
     pharmacist_name: str | None = None
     address: str | None = Field(default=None, max_length=300)
     email: str | None = Field(default=None, max_length=200)
     registration_number: str | None = Field(default=None,max_length=100)
     operating_hours: str | None = Field(default=None,max_length=100)
+
+
+class ElderUpdateIn(BaseModel):
+    """Update fields for an elder profile via PUT/PATCH."""
+
+    name: str | None = Field(default=None, min_length=2, max_length=150)
+    address: str | None = Field(default=None, min_length=2, max_length=300)
+    phone: str | None = Field(default=None, min_length=6, max_length=30)
+    preferred_language: str | None = Field(default=None, max_length=16)
+
+
+class UsualMedicinePatchIn(BaseModel):
+    """Update available tablets or log dose taken on a usual medicine."""
+
+    remaining_tablets: int | None = Field(default=None, ge=0, le=999)
+    taken_quantity: int | None = Field(default=None, ge=1, le=99)
+    add_quantity: int | None = Field(default=None, ge=1, le=999)
+    default_quantity: int | None = Field(default=None, ge=1, le=20)

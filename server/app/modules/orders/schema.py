@@ -24,6 +24,14 @@ class OrderCreateDraftIn(BaseModel):
     notes: str | None = None
 
 
+class OrderDraftPatchIn(BaseModel):
+    """Update draft metadata (payment method, address, notes) before confirming."""
+
+    payment_method: PaymentMethod | None = None
+    notes: str | None = None
+    delivery_address: str | None = None
+
+
 class OrderConfirmIn(BaseModel):
     """Explicit on-screen confirmation payload required to move DRAFT -> PLACED."""
 

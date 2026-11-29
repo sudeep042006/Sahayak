@@ -7,7 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from app.modules.users.model import Elder, Pharmacy, UsualMedicine
-from app.modules.users.schema import QuickRegisterIn
+from app.modules.users.schema import ElderUpdateIn, QuickRegisterIn, UsualMedicinePatchIn
 
 
 def list_elders(db: Session) -> list[Elder]:
@@ -92,7 +92,21 @@ def quick_register_profile(db: Session, payload: QuickRegisterIn) -> dict[str, o
         db.add(pharmacy)
         db.flush()
         from .model import PharmacyRegistration
+        from app.modules.catalog.model import MedicineCatalog, PharmacyMedicinePrice
+        from app.modules.workspace.model import Stock
+
         db.add(PharmacyRegistration(pharmacy_id=pharmacy.id,email=payload.email,registration_number=payload.registration_number,operating_hours=payload.operating_hours))
+        catalog_rows = list(db.scalars(select(MedicineCatalog).order_by(MedicineCatalog.code.asc())).all())
+        for idx, med in enumerate(catalog_rows):
+            db.add(Stock(pharmacy_id=pharmacy.id, code=med.code, packs=18 + (idx % 40)))
+            db.add(
+                PharmacyMedicinePrice(
+                    pharmacy_id=pharmacy.id,
+                    medicine_code=med.code,
+                    price_inr=float(med.price_inr),
+                    in_stock=med.in_stock,
+                )
+            )
         db.commit()
         db.refresh(pharmacy)
         return {"role": "PHARMACY", "pharmacy_id": pharmacy.id, "name": pharmacy.name}
@@ -143,3 +157,57 @@ def verify_family_or_elder_actor(db: Session, elder: Elder, actor_type: str, act
         status_code=status.HTTP_403_FORBIDDEN,
         detail=f"Actor type '{actor_type}' is not allowed to confirm or approve patient actions.",
     )
+
+
+def update_elder_profile(db: Session, elder_id: int, payload: ElderUpdateIn) -> Elder:
+    """Update elder profile attributes (PUT / PATCH)."""
+    elder = get_elder_or_404(db, elder_id)
+    if payload.name is not None:
+        elder.name = payload.name.strip()
+    if payload.address is not None:
+        elder.address = payload.address.strip()
+    if payload.phone is not None:
+        elder.phone = payload.phone.strip()
+    if payload.preferred_language is not None:
+        elder.preferred_language = payload.preferred_language.strip()
+    db.commit()
+    return get_elder_or_404(db, elder_id)
+
+
+def update_usual_medicine_stock(
+    db: Session, elder_id: int, medicine_code: str, payload: UsualMedicinePatchIn
+) -> UsualMedicine:
+    """Adjust remaining tablets or record dose taken for a tracked customer medicine."""
+    get_elder_or_404(db, elder_id)
+    row = db.scalar(
+        select(UsualMedicine).where(
+            UsualMedicine.elder_id == elder_id,
+            UsualMedicine.medicine_code == medicine_code.strip(),
+        )
+    )
+    if row is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Medicine '{medicine_code}' is not in elder's home medicine box.",
+        )
+
+    if payload.taken_quantity is not None:
+        if row.remaining_tablets < payload.taken_quantity:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Only {row.remaining_tablets} tablets of {row.medicine_name} remain.",
+            )
+        row.remaining_tablets -= payload.taken_quantity
+    elif payload.add_quantity is not None:
+        row.remaining_tablets += payload.add_quantity
+        row.total_tablets = max(row.total_tablets, row.remaining_tablets)
+    elif payload.remaining_tablets is not None:
+        row.remaining_tablets = payload.remaining_tablets
+        row.total_tablets = max(row.total_tablets, row.remaining_tablets)
+
+    if payload.default_quantity is not None:
+        row.default_quantity = payload.default_quantity
+
+    db.commit()
+    db.refresh(row)
+    return row

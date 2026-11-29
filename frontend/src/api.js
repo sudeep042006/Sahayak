@@ -26,9 +26,12 @@ function friendly(status, detail) {
 export async function request(endpoint, options = {}) {
   const { method = 'GET', body, signal, headers = {}, idempotencyKey } = options
   const config = { method, signal, headers: { Accept: 'application/json', ...headers } }
-  if (body !== undefined) {
+  const isForm = typeof FormData !== 'undefined' && body instanceof FormData
+  if (body !== undefined && !isForm) {
     config.headers['Content-Type'] = 'application/json'
     config.body = JSON.stringify(body)
+  } else if (isForm) {
+    config.body = body
   }
   if (idempotencyKey) config.headers['Idempotency-Key'] = idempotencyKey
   let response
@@ -56,6 +59,7 @@ export async function api(endpoint, payload) {
 
 export const apiGet = (endpoint, options) => request(endpoint, { ...options, method: 'GET' })
 export const apiPost = (endpoint, body, options) => request(endpoint, { ...options, method: 'POST', body })
+export const apiPut = (endpoint, body, options) => request(endpoint, { ...options, method: 'PUT', body })
 export const apiPatch = (endpoint, body, options) => request(endpoint, { ...options, method: 'PATCH', body })
 export const apiDelete = (endpoint, options) => request(endpoint, { ...options, method: 'DELETE' })
 

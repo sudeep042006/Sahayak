@@ -44,7 +44,7 @@ export async function captureTurn(call, isCurrent, setPhase, onReply, onError){
       const rms=Math.sqrt(samples.reduce((n,v)=>n+((v-128)/128)**2,0)/samples.length)
       const now=performance.now()
       if(rms>.025){if(!heard)setPhase('detected');heard=true;lastVoice=now}
-      if((heard && now-lastVoice>950)||now-start>18000){release();return}
+      if((heard && now-lastVoice>650)||now-start>14000){release();return}
       frame=requestAnimationFrame(sample)
     }
     sample()

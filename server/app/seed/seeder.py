@@ -146,7 +146,7 @@ def seed_database(db: Session) -> dict[str, int]:
             city="Nagpur",
             address="Flat 202, Sai Krupa Apartments, Ramdaspeth, Nagpur 440010",
             phone="+91-98230-44112",
-            preferred_language="mr-IN",
+            preferred_language="en-IN",
             trusted_pharmacy_id=primary_pharmacy.id,
         )
         db.add(elder)

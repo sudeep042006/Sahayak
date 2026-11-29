@@ -130,8 +130,11 @@ async def guard(request: Request, db: Session = Depends(get_db)):
         key = parts[1] if parts[0]=="orders" else parts[2]
         order = db.get(Order,int(key)) if key.isdigit() else None
         require(order and (order.elder_id if customer else order.pharmacy_id)==profile)
-        if request.method=="POST":
-            require((parts[-1] in ("items","confirm","approve-change","customer-position"))==customer)
+        if request.method in ("POST", "PUT", "PATCH"):
+            if request.method in ("PUT", "PATCH") and parts[0] == "orders" and len(parts) == 2:
+                require(customer)
+            else:
+                require((parts[-1] in ("items","confirm","approve-change","customer-position"))==customer)
         return
     require(False)
 

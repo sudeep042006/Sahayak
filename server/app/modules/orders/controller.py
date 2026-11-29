@@ -22,6 +22,7 @@ from app.modules.orders.schema import (
     OrderActionActorIn,
     OrderConfirmIn,
     OrderCreateDraftIn,
+    OrderDraftPatchIn,
     OrderItemIn,
     OrderAcceptIn,
     OrderRejectIn,
@@ -312,6 +313,34 @@ def create_draft_order(
     return _load_order_with_relations(db, order.id)
 
 
+def patch_draft_order(db: Session, order_id: int, payload: OrderDraftPatchIn) -> Order:
+    """Update draft payment method, address, or notes prior to confirmation."""
+    order = _load_order_with_relations(db, order_id)
+    if order.status != OrderStatus.DRAFT:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Only DRAFT orders can be modified before placement.",
+        )
+    if payload.payment_method is not None:
+        order.payment_method = payload.payment_method
+    if payload.notes is not None:
+        order.notes = payload.notes.strip()
+    if payload.delivery_address is not None:
+        order.delivery_address = payload.delivery_address.strip()
+    record_audit_log(
+        db,
+        order_id=order.id,
+        actor_type="ELDER",
+        actor_id=str(order.elder_id),
+        action="ORDER_DRAFT_UPDATED",
+        from_state=OrderStatus.DRAFT,
+        to_state=OrderStatus.DRAFT,
+        details=payload.model_dump(exclude_none=True, mode="json"),
+    )
+    db.commit()
+    return _load_order_with_relations(db, order.id)
+
+
 def upsert_voice_draft_order(
     db: Session,
     *,
@@ -386,6 +415,52 @@ def upsert_voice_draft_order(
     )
     db.commit()
     return _load_order_with_relations(db, draft.id)
+
+
+def remove_items_from_draft(
+    db: Session,
+    order_id: int,
+    *,
+    identifiers: list[str] | None = None,
+    clear_all: bool = False,
+) -> tuple[Order, list[str]]:
+    """Remove matching items (or all items) from a DRAFT order safely."""
+    draft = _load_order_with_relations(db, order_id)
+    if draft.status != OrderStatus.DRAFT:
+        raise HTTPException(status_code=409, detail="Only DRAFT orders can be modified.")
+    removed_names: list[str] = []
+    if clear_all:
+        removed_names = [item.medicine_name for item in draft.items]
+        draft.items.clear()
+    else:
+        needles = [str(i).strip().lower() for i in (identifiers or []) if str(i).strip()]
+        kept = []
+        for item in draft.items:
+            if any(
+                n == item.medicine_code.lower()
+                or n in item.medicine_name.lower()
+                for n in needles
+            ):
+                removed_names.append(item.medicine_name)
+            else:
+                kept.append(item)
+        draft.items[:] = kept
+    db.flush()
+    _recalculate_order_totals(draft)
+    draft.updated_at = datetime.now(timezone.utc)
+    if removed_names:
+        record_audit_log(
+            db,
+            order_id=draft.id,
+            actor_type="VOICE_ADAPTER",
+            actor_id=str(draft.elder_id),
+            action="ORDER_DRAFT_ITEM_REMOVED",
+            from_state=OrderStatus.DRAFT,
+            to_state=OrderStatus.DRAFT,
+            details={"removed": removed_names, "total_amount_inr": draft.total_amount_inr},
+        )
+    db.commit()
+    return _load_order_with_relations(db, draft.id), removed_names
 
 
 def add_item_to_draft(

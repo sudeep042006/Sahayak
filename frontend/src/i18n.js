@@ -1,7 +1,15 @@
 export const LANGUAGES = [
-  {code: 'en-IN', label: 'English', short: 'EN'},
-  {code: 'hi-IN', label: 'हिंदी', short: 'HI'},
-  {code: 'mr-IN', label: 'मराठी', short: 'MR'},
+  {code: 'en-IN', label: 'English (Auto-detect)', short: 'EN'},
+  {code: 'hi-IN', label: 'हिंदी (Hindi)', short: 'HI'},
+  {code: 'mr-IN', label: 'मराठी (Marathi)', short: 'MR'},
+  {code: 'bn-IN', label: 'বাংলা (Bengali)', short: 'BN'},
+  {code: 'ta-IN', label: 'தமிழ் (Tamil)', short: 'TA'},
+  {code: 'te-IN', label: 'తెలుగు (Telugu)', short: 'TE'},
+  {code: 'kn-IN', label: 'ಕನ್ನಡ (Kannada)', short: 'KN'},
+  {code: 'ml-IN', label: 'മലയാളം (Malayalam)', short: 'ML'},
+  {code: 'gu-IN', label: 'ગુજરાતી (Gujarati)', short: 'GU'},
+  {code: 'pa-IN', label: 'ਪੰਜਾਬੀ (Punjabi)', short: 'PA'},
+  {code: 'od-IN', label: 'ଓଡ଼ିଆ (Odia)', short: 'OD'},
 ]
 
 const DICTIONARY = {
@@ -12,7 +20,7 @@ const DICTIONARY = {
     micDenied: 'Microphone access is blocked. Allow it in your browser, then try again.',
     listening: 'Listening', speaking: 'Sahayak is speaking', connecting: 'Connecting',
     paused: 'Paused', muted: 'Muted', endSession: 'End session', settings: 'Settings',
-    today: 'Today', yesterday: 'Yesterday', previousSeven: 'Previous seven days', older: 'Older',
+    today: 'Today', yesterday: 'Yesterday', previousSeven: 'Previous seven days', older: 'Older', pinned: 'Pinned',
     demoData: 'Seeded demo data',
   },
   'hi-IN': {
@@ -22,7 +30,7 @@ const DICTIONARY = {
     micDenied: 'माइक्रोफ़ोन की अनुमति ब्लॉक है। ब्राउज़र में अनुमति दें और फिर प्रयास करें।',
     listening: 'सुन रहे हैं', speaking: 'सहायक बोल रही है', connecting: 'कनेक्ट हो रहा है',
     paused: 'रुका हुआ', muted: 'म्यूट', endSession: 'सत्र समाप्त करें', settings: 'सेटिंग्स',
-    today: 'आज', yesterday: 'कल', previousSeven: 'पिछले सात दिन', older: 'पहले',
+    today: 'आज', yesterday: 'कल', previousSeven: 'पिछले सात दिन', older: 'पहले', pinned: 'पिन किया',
     demoData: 'डेमो डेटा',
   },
   'mr-IN': {
@@ -32,7 +40,7 @@ const DICTIONARY = {
     micDenied: 'माइक्रोफोनची परवानगी ब्लॉक आहे. ब्राउझरमध्ये परवानगी द्या.',
     listening: 'ऐकत आहे', speaking: 'सहाय्यक बोलत आहे', connecting: 'कनेक्ट होत आहे',
     paused: 'थांबवले', muted: 'म्यूट', endSession: 'सेशन संपवा', settings: 'सेटिंग्ज',
-    today: 'आज', yesterday: 'काल', previousSeven: 'मागील सात दिवस', older: 'आधी',
+    today: 'आज', yesterday: 'काल', previousSeven: 'मागील सात दिवस', older: 'आधी', pinned: 'पिन केलेले',
     demoData: 'डेमो डेटा',
   },
 }

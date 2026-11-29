@@ -160,18 +160,38 @@ def to_medicine_out(med: MedicineCatalog, language: str = "en-IN") -> MedicineOu
     )
 
 
+GENERIC_SYNONYMS: dict[str, tuple[str, ...]] = {
+    "paracetamol": ("paracetamol", "acetaminophen"),
+    "acetaminophen": ("acetaminophen", "paracetamol"),
+}
+
+
+def _expand_query_terms(query: str) -> list[str]:
+    """Expand common Indian/US generic synonyms such as paracetamol <-> acetaminophen."""
+    q_norm = query.strip().lower()
+    if not q_norm:
+        return []
+    terms = [q_norm]
+    for token in re.findall(r"[a-z0-9]+", q_norm):
+        for syn in GENERIC_SYNONYMS.get(token, ()):
+            if syn not in terms:
+                terms.append(syn)
+    return terms
+
+
 def list_medicines(
     db: Session,
     query: str | None = None,
     include_blocked: bool = True,
     language: str = "en-IN",
 ) -> list[MedicineOut]:
-    """List or search medicines from catalog."""
+    """List or search medicines from catalog, prioritizing Indian primary formulations."""
     stmt = select(MedicineCatalog).order_by(MedicineCatalog.code.asc())
     rows = list(db.scalars(stmt).all())
 
-    results: list[MedicineOut] = []
+    scored: list[tuple[int, MedicineCatalog]] = []
     q_norm = (query or "").strip().lower()
+    expanded_terms = _expand_query_terms(q_norm)
     for row in rows:
         policy = get_schedule_policy(row.schedule)
         if not include_blocked and bool(policy.get("blocked", False)):
@@ -179,24 +199,42 @@ def list_medicines(
         if q_norm:
             aliases = json.loads(row.aliases_json or "[]")
             haystack = " ".join([row.name, row.generic_name, row.category, row.code, *aliases]).lower()
-            if q_norm not in haystack:
+            matched_primary = q_norm in haystack
+            matched_synonym = any(term in haystack for term in expanded_terms)
+            if not (matched_primary or matched_synonym):
                 continue
-        results.append(to_medicine_out(row, language=language))
-    return results
+            rank = 0 if row.code.startswith("MED-") else 2
+            if row.name.lower().startswith(q_norm) or matched_primary:
+                rank -= 1
+            scored.append((rank, row))
+        else:
+            scored.append((0 if row.code.startswith("MED-") else 1, row))
+
+    if q_norm:
+        scored.sort(key=lambda pair: (pair[0], pair[1].code))
+
+    return [to_medicine_out(row, language=language) for _, row in scored]
 
 
 def get_medicine_or_404(db: Session, identifier: str) -> MedicineCatalog:
-    """Lookup medicine by code or case-insensitive name/alias."""
+    """Lookup medicine by code, case-insensitive name/alias, or generic ingredient."""
     ident = identifier.strip()
     by_code = db.scalar(select(MedicineCatalog).where(MedicineCatalog.code == ident))
     if by_code is not None:
         return by_code
 
     ident_lower = ident.lower()
-    all_meds = list(db.scalars(select(MedicineCatalog)).all())
-    for med in all_meds:
+    expanded = _expand_query_terms(ident_lower)
+    all_meds = list(db.scalars(select(MedicineCatalog).order_by(MedicineCatalog.code.asc())).all())
+    # Prioritize Indian primary formulations (MED-*) ahead of bulk NDC demo products
+    ordered_meds = sorted(all_meds, key=lambda m: (0 if m.code.startswith("MED-") else 1, m.code))
+    for med in ordered_meds:
         aliases = [a.lower() for a in json.loads(med.aliases_json or "[]")]
         if med.name.lower() == ident_lower or ident_lower in aliases:
+            return med
+    for med in ordered_meds:
+        generic_lower = (med.generic_name or "").lower()
+        if any(term in generic_lower for term in expanded):
             return med
 
     raise HTTPException(
@@ -206,25 +244,38 @@ def get_medicine_or_404(db: Session, identifier: str) -> MedicineCatalog:
 
 
 def match_medicines_in_text(db: Session, text: str) -> list[MedicineCatalog]:
-    """Extract ordered, deduplicated medicines mentioned in a voice/text utterance."""
+    """Extract ordered, deduplicated medicines mentioned by brand, alias, or generic name."""
     normalized_text = re.sub(r"\s+", " ", text.lower()).strip()
     if not normalized_text:
         return []
 
     all_meds = list(db.scalars(select(MedicineCatalog).order_by(MedicineCatalog.code.asc())).all())
-    candidates: list[tuple[str, MedicineCatalog]] = []
-    for med in all_meds:
-        candidates.append((med.name.lower(), med))
-        for alias in json.loads(med.aliases_json or "[]"):
-            candidates.append((alias.lower(), med))
+    ordered_meds = sorted(all_meds, key=lambda m: (0 if m.code.startswith("MED-") else 1, m.code))
 
-    candidates.sort(key=lambda pair: len(pair[0]), reverse=True)
+    candidates: list[tuple[str, int, MedicineCatalog]] = []
+    for med in ordered_meds:
+        priority = 0 if med.code.startswith("MED-") else 1
+        candidates.append((med.name.lower(), priority, med))
+        for alias in json.loads(med.aliases_json or "[]"):
+            candidates.append((alias.lower(), priority, med))
+        if med.code.startswith("MED-"):
+            for generic_part in re.split(r"[+,/]", (med.generic_name or "").lower()):
+                part_clean = generic_part.strip()
+                first_word = part_clean.split()[0] if part_clean else ""
+                if len(part_clean) >= 4:
+                    candidates.append((part_clean, priority, med))
+                if len(first_word) >= 5:
+                    candidates.append((first_word, priority, med))
+                    for syn in GENERIC_SYNONYMS.get(first_word, ()):
+                        candidates.append((syn, priority, med))
+
+    candidates.sort(key=lambda item: (-len(item[0]), item[1], item[2].code))
 
     found_positions: list[tuple[int, MedicineCatalog]] = []
     seen_codes: set[str] = set()
     occupied_spans: list[tuple[int, int]] = []
 
-    for term, med in candidates:
+    for term, _prio, med in candidates:
         if med.code in seen_codes:
             continue
         pattern = r"(?<![a-z0-9])" + re.escape(term) + r"(?![a-z0-9])"

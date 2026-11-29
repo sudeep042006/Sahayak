@@ -13,8 +13,11 @@ export function Brand({compact = false, onClick}) {
     : <a className="brand" href="/" aria-label="Sahayak home">{inner}</a>
 }
 
-export function Button({variant = 'secondary', size = 'md', icon: Icon, children, className = '', ...props}) {
-  return <button className={`btn btn-${variant} btn-${size} ${className}`} {...props}>
+const GLASS_LEVELS = new Set(['subtle', 'standard', 'elevated'])
+function glassLevel(level) { return GLASS_LEVELS.has(level) ? level : 'standard' }
+
+export function Button({variant = 'secondary', size = 'md', icon: Icon, children, className = '', level, ...props}) {
+  return <button className={`btn btn-${variant} btn-${size} ${level ? `glass-${glassLevel(level)}` : ''} ${className}`} {...props}>
     {Icon && <Icon size={size === 'lg' ? 19 : 16} aria-hidden="true"/>}
     {children}
   </button>
@@ -26,8 +29,8 @@ export function IconButton({icon: Icon, label, active = false, className = '', .
   </button>
 }
 
-export function Panel({title, subtitle, actions, children, className = '', ...props}) {
-  return <section className={`panel ${className}`} {...props}>
+export function Panel({title, subtitle, actions, children, className = '', level = 'standard', ...props}) {
+  return <section className={`panel glass-panel glass-${glassLevel(level)} ${className}`} {...props}>
     {(title || actions) && <div className="panel-head">
       <div>{title && <h2>{title}</h2>}{subtitle && <p>{subtitle}</p>}</div>
       {actions && <div className="panel-actions">{actions}</div>}
@@ -75,7 +78,7 @@ export function LoadingState({label = 'Loading…'}) {
 }
 
 export function Field({label, hint, error, children, className = '', ...props}) {
-  return <label className={`field ${className}`} {...props}>
+  return <label className={`field glass-field ${className}`} {...props}>
     <span className="field-label">{label}</span>
     {children}
     {hint && <small className="field-hint">{hint}</small>}
@@ -84,7 +87,7 @@ export function Field({label, hint, error, children, className = '', ...props}) 
 }
 
 export function Select({value, onChange, options, label, className = '', ...props}) {
-  return <select className={`select ${className}`} value={value} onChange={onChange} aria-label={label} {...props}>
+  return <select className={`select glass-input ${className}`} value={value} onChange={onChange} aria-label={label} {...props}>
     {options.map(option => {
       const item = typeof option === 'string' ? {value: option, label: option} : option
       return <option key={item.value} value={item.value}>{item.label}</option>
@@ -102,7 +105,7 @@ export function LanguageSelect({value, onChange, compact = false}) {
   </div>
 }
 
-export function Modal({open, title, description, onClose, children, footer, size = 'md'}) {
+export function Modal({open, title, description, onClose, children, footer, size = 'md', level = 'elevated'}) {
   const ref = useRef(null)
   useEffect(() => {
     if (!open) return
@@ -111,7 +114,7 @@ export function Modal({open, title, description, onClose, children, footer, size
     return () => { if (element?.open) element.close() }
   }, [open])
   if (!open) return null
-  return <dialog ref={ref} className={`modal modal-${size}`} onCancel={event => {event.preventDefault(); onClose?.()}}>
+  return <dialog ref={ref} className={`modal modal-${size} glass-${glassLevel(level)}`} onCancel={event => {event.preventDefault(); onClose?.()}}>
     <div className="modal-head">
       <div><h2>{title}</h2>{description && <p>{description}</p>}</div>
       <IconButton icon={X} label="Close dialog" onClick={onClose}/>
@@ -260,6 +263,39 @@ export function usePopover() {
     return () => document.removeEventListener('pointerdown', close)
   }, [open])
   return {open, setOpen, ref}
+}
+
+/* --------------------------------------------------------------------------
+   Glass system: named primitives over the same accessible base components.
+   Levels: subtle (quiet surfaces), standard (cards), elevated (popovers).
+   -------------------------------------------------------------------------- */
+export function GlassPanel(props) { return <Panel {...props}/> }
+export function GlassCard({level = 'subtle', className = '', children, ...props}) {
+  return <div className={`glass-card glass-${glassLevel(level)} ${className}`} {...props}>{children}</div>
+}
+export function GlassButton({level = 'standard', ...props}) { return <Button level={level} {...props}/> }
+export function GlassInput({className = '', ...props}) { return <input className={`glass-input ${className}`} {...props}/> }
+export function GlassSelect(props) { return <Select {...props}/> }
+export function GlassModal(props) { return <Modal {...props}/> }
+export function GlassPopover({open = true, level = 'elevated', className = '', children, ...props}) {
+  if (!open) return null
+  return <div className={`menu-panel glass-popover glass-${glassLevel(level)} ${className}`} {...props}>{children}</div>
+}
+export function GlassDropdown(props) { return <GlassPopover {...props}/> }
+export function GlassTooltip({label, className = '', children, ...props}) {
+  return <span className={`glass-tooltip ${className}`} data-tooltip={label} {...props}>{children}</span>
+}
+export function GlassDrawer({side = 'left', level = 'elevated', className = '', children, ...props}) {
+  return <div className={`drawer drawer-${side} glass-drawer glass-${glassLevel(level)} ${className}`} {...props}>{children}</div>
+}
+export function GlassHeader({className = '', children, ...props}) {
+  return <header className={`app-topbar glass-header glass-elevated ${className}`} {...props}>{children}</header>
+}
+export function GlassSidebar({className = '', children, ...props}) {
+  return <aside className={`customer-sidebar glass-sidebar glass-standard ${className}`} {...props}>{children}</aside>
+}
+export function GlassComposer({className = '', children, ...props}) {
+  return <form className={`composer-box glass-composer glass-elevated ${className}`} {...props}>{children}</form>
 }
 
 export function useMemoValue(factory, deps) {

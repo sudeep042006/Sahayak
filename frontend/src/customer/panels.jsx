@@ -1,7 +1,7 @@
 import {Prescriptions as SharedDocuments} from '../prescriptions'
 import React, {useEffect, useMemo, useRef, useState} from 'react'
-import {AlertTriangle, ArrowDownUp, CalendarClock, Check, ChevronRight, CircleCheck, Clock3, FileText, HeartHandshake, MapPin, Minus, Pill, Plus, RefreshCw, ShieldAlert, ShieldCheck, Store, Truck, Upload, UsersRound, Wallet, X} from 'lucide-react'
-import {apiDelete, apiGet, apiPost, errorMessage, formatDate, formatTime, money, moneyExact, statusLabel} from '../api'
+import {AlertTriangle, ArrowDownUp, CalendarClock, Check, ChevronRight, CircleCheck, Clock3, FileText, HeartHandshake, MapPin, Minus, PanelRightClose, Pill, Plus, RefreshCw, ShieldAlert, ShieldCheck, Store, Truck, Upload, UsersRound, Wallet, X} from 'lucide-react'
+import {apiDelete, apiGet, apiPatch, apiPost, apiPut, errorMessage, formatDate, formatTime, money, moneyExact, statusLabel} from '../api'
 import {Button, ConfirmDialog, DemoTag, EmptyState, ErrorState, Field, LoadingState, Panel, Select, StatusPill, useAsync, useDebounced, useToast} from '../components/ui'
 
 const SORTS = [
@@ -20,18 +20,37 @@ function quoteFacts(quote, pharmacies) {
     distance,
     medicinePrice: medicine,
     deliveryFee: Math.round(distance * 5 * 100) / 100,
+    totalPayable: Math.round((medicine + distance * 5) * 100) / 100,
     eta: Math.round(20 + distance * 8),
+    availability: 'In stock at this pharmacy',
+    unitPrice: quote.items?.[0]?.unit_price_inr ?? medicine,
+    quantity: quote.items?.[0]?.quantity ?? 1,
+    pharmacistName: quote.pharmacist_name || pharmacy?.pharmacist_name || 'Not listed',
+    licenseNumber: quote.license_number || pharmacy?.license_number || 'Not listed',
+    address: quote.address || pharmacy?.address || 'Not listed',
+    phone: quote.phone || pharmacy?.phone || 'Not listed',
     verified: pharmacy?.is_verified ?? true,
   }
 }
 
-export function MedicineBoxPanel({elderId}) {
+function medicineSource(medicine) {
+  if (String(medicine?.code || '').startsWith('NDC-')) return 'Seeded NDC demo catalog'
+  if (String(medicine?.code || '').startsWith('MED-')) return 'Seeded schedule catalog'
+  return 'Seeded demo catalog'
+}
+
+function strengthLabel(medicine) {
+  const match = String(medicine?.name || '').match(/\d+(?:\.\d+)?\s*(?:mg|mcg|g|ml|iu|units?)/i)
+  return match ? match[0] : 'As labelled in product name'
+}
+
+export function MedicineBoxPanel({elderId, boxRevision = 0}) {
   const [revision, setRevision] = useState(0)
   const [change, setChange] = useState(null)
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
-  const elder = useAsync(`/users/elders/${elderId}`, {dependencies: [revision]})
-  const workspace = useAsync(`/workspace/customer/${elderId}`, {dependencies: [revision]})
+  const elder = useAsync(`/users/elders/${elderId}`, {dependencies: [revision, boxRevision]})
+  const workspace = useAsync(`/workspace/customer/${elderId}`, {dependencies: [revision, boxRevision]})
   const meds = elder.data?.usual_medicines || []
   const routines = workspace.data?.routines || []
   const nextReminder = code => routines.find(routine => routine.code === code)
@@ -48,9 +67,19 @@ export function MedicineBoxPanel({elderId}) {
     } catch (err) { setMessage(errorMessage(err)) }
     finally { setBusy(false) }
   }
+  async function recordTodayIntake() {
+    setBusy(true); setMessage('')
+    try {
+      const result = await apiPut(`/workspace/customer/${elderId}/intake`, {quantity: 1, note: "Took today's doses from medicine box"})
+      setRevision(value => value + 1)
+      setMessage(result?.updated?.length ? `Recorded today's intake (${result.updated.length} medicines updated).` : 'No active stock available to deduct.')
+    } catch (err) { setMessage(errorMessage(err)) }
+    finally { setBusy(false) }
+  }
   if (elder.loading || workspace.loading) return <LoadingState label="Reading your medicine box…"/>
   if (elder.error || workspace.error) return <ErrorState message={elder.error || workspace.error} onRetry={() => {elder.reload();workspace.reload()}}/>
-  return <Panel title="Your medicines" subtitle="Recorded quantities — not a check of your physical stock.">
+  return <Panel title="Your medicines" subtitle="Recorded quantities — not a check of your physical stock."
+    actions={meds.length > 0 && <Button size="sm" variant="primary" disabled={busy} onClick={recordTodayIntake}><Check size={14}/> Took today’s doses</Button>}>
     <DemoTag label="Seeded demo records"/>
     {message && <p className="inline-note" role="status">{message}</p>}
     {!meds.length ? <EmptyState icon={Pill} title="No medicines recorded" description="Ask Sahayak to add a medicine to your box."/> : <div className="panel-list">
@@ -75,8 +104,8 @@ export function MedicineBoxPanel({elderId}) {
   </Panel>
 }
 
-export function MedicineSearchPanel({initialCode, pharmacyId, onOrder}) {
-  const [query, setQuery] = useState('')
+export function MedicineSearchPanel({initialCode, initialQuery, pharmacyId, onOrder}) {
+  const [query, setQuery] = useState(initialQuery || '')
   const [selected, setSelected] = useState(null)
   const [sort, setSort] = useState('total')
   const [stockOnly, setStockOnly] = useState(false)
@@ -88,6 +117,12 @@ export function MedicineSearchPanel({initialCode, pharmacyId, onOrder}) {
   const quotes = useAsync(selected ? `/catalog/compare?codes=${encodeURIComponent(selected.code)}` : null)
   const toast = useToast()
   useEffect(() => {
+    if (initialQuery !== undefined && initialQuery !== null) {
+      setQuery(initialQuery)
+      setSelected(null)
+    }
+  }, [initialQuery])
+  useEffect(() => {
     if (!initialCode) return
     apiGet(`/catalog/medicines/${encodeURIComponent(initialCode)}`).then(setSelected).catch(err => toast(errorMessage(err), 'error'))
   }, [initialCode])
@@ -97,7 +132,7 @@ export function MedicineSearchPanel({initialCode, pharmacyId, onOrder}) {
     if (stockOnly) list = list.filter(quote => quote.items?.some(item => item.line_total_inr > 0))
     if (deliveryOnly) list = list.filter(quote => quote.distance <= 6)
     const value = {
-      total: quote => quote.total_inr,
+      total: quote => quote.totalPayable,
       medicine: quote => quote.medicinePrice,
       distance: quote => quote.distance,
       eta: quote => quote.eta,
@@ -105,8 +140,9 @@ export function MedicineSearchPanel({initialCode, pharmacyId, onOrder}) {
     return [...list].sort((a, b) => value(a) - value(b))
   }, [quotes.data, pharmacies.data, stockOnly, deliveryOnly, sort])
   const medicineLowest = rows.length ? Math.min(...rows.map(row => row.medicinePrice)) : 0
-  const totalLowest = rows.length ? Math.min(...rows.map(row => row.total_inr)) : 0
-  return <Panel title="Medicine details & nearby prices" subtitle="Search the live catalog, then compare recorded pharmacy quotes.">
+  const totalLowest = rows.length ? Math.min(...rows.map(row => row.totalPayable)) : 0
+  const nearest = rows.length ? rows.reduce((best, row) => (row.distance < best.distance ? row : best)) : null
+  return <Panel title="Medicine details & nearby prices" subtitle="Search the seeded catalog, then compare recorded pharmacy quotes.">
     <DemoTag label="Synthetic prices and stock"/>
     <label className="search"><input aria-label="Search medicines" value={query} onChange={event => {setQuery(event.target.value);setSelected(null)}} placeholder="Search medicine or generic name…"/></label>
     {catalog.loading && <LoadingState label="Searching…"/>}
@@ -119,12 +155,18 @@ export function MedicineSearchPanel({initialCode, pharmacyId, onOrder}) {
     </div>}
     {selected && <div className="selected-medicine">
       <h3>{selected.name}</h3>
+      <p className="fine-print">{selected.code} · {selected.schedule}</p>
       <dl className="detail-grid">
-        <div><dt>Strength / form</dt><dd>{selected.category || 'As labelled'} · {selected.unit_label}</dd></div>
+        <div><dt>Strength</dt><dd>{strengthLabel(selected)}</dd></div>
+        <div><dt>Form</dt><dd>{selected.category || 'As labelled'}</dd></div>
         <div><dt>Composition</dt><dd>{selected.generic_name}</dd></div>
+        <div><dt>Pack size</dt><dd>{selected.unit_label || 'Not supplied'}</dd></div>
         <div><dt>Rx requirement</dt><dd>{selected.requires_prescription ? 'Prescription required' : 'Not required'}</dd></div>
-        <div><dt>Last updated</dt><dd>Recorded in demo catalog</dd></div>
+        <div><dt>Source</dt><dd>{medicineSource(selected)}</dd></div>
+        <div><dt>Last updated</dt><dd>Not exposed by catalog API</dd></div>
+        <div><dt>Catalog price</dt><dd>{moneyExact.format(selected.price_inr)}</dd></div>
       </dl>
+      {selected.policy_message && <p className="inline-note">{selected.policy_message}</p>}
       {quotes.loading && <LoadingState label="Comparing nearby pharmacies…"/>}
       {quotes.error && <ErrorState message={quotes.error} onRetry={quotes.reload}/>}
       {!quotes.loading && !rows.length && <EmptyState icon={Store} title="No nearby quotes" description="No pharmacy has recorded a price for this medicine."/>}
@@ -134,25 +176,56 @@ export function MedicineSearchPanel({initialCode, pharmacyId, onOrder}) {
           <label className="check-row"><input type="checkbox" checked={stockOnly} onChange={event => setStockOnly(event.target.checked)}/> In stock</label>
           <label className="check-row"><input type="checkbox" checked={deliveryOnly} onChange={event => setDeliveryOnly(event.target.checked)}/> Delivery</label>
         </div>
-        <div className="comparison-summary"><span>Lowest medicine price <strong>{moneyExact.format(medicineLowest)}</strong></span><span>Lowest total payable <strong>{moneyExact.format(totalLowest)}</strong></span></div>
-        <div className="quote-list">{rows.map(quote => <article className={`quote-card ${quote.total_inr === totalLowest ? 'best-total' : ''}`} key={quote.pharmacy_id}>
+        <div className="comparison-summary">
+          <span>Lowest medicine price <strong>{moneyExact.format(medicineLowest)}</strong></span>
+          <span>Estimated total payable <strong>{moneyExact.format(totalLowest)}</strong></span>
+          {nearest && <span>Nearest pharmacy <strong>{nearest.pharmacy_name} · {nearest.distance.toFixed(1)} km</strong></span>}
+        </div>
+        <div className="quote-list">{rows.map(quote => <article className={`quote-card ${quote.totalPayable === totalLowest ? 'best-total' : ''}`} key={quote.pharmacy_id}>
           <div className="quote-head"><Store size={17}/><strong>{quote.pharmacy_name}</strong><span>{quote.distance.toFixed(1)} km</span></div>
-          <div className="quote-detail"><span>Medicine</span><b>{moneyExact.format(quote.medicinePrice)}</b></div>
+          <div className="quote-detail"><span>Availability</span><b className="good-text">{quote.availability}</b></div>
+          <div className="quote-detail"><span>Medicine · {quote.quantity} × {moneyExact.format(quote.unitPrice)}</span><b>{moneyExact.format(quote.medicinePrice)}</b></div>
+          <div className="quote-detail"><span>Medicine subtotal (API)</span><b>{moneyExact.format(quote.total_inr)}</b></div>
           <div className="quote-detail"><span>Delivery (demo estimate)</span><b>{moneyExact.format(quote.deliveryFee)}</b></div>
-          <div className="quote-total"><span>Total payable</span><strong>{moneyExact.format(quote.total_inr)}</strong></div>
+          <div className="quote-total"><span>Estimated total payable</span><strong>{moneyExact.format(quote.totalPayable)}</strong></div>
           <div className="quote-meta"><span>{quote.eta} min ETA · synthetic</span><span>{quote.verified ? 'Verified licence' : 'Verification pending'}</span></div>
-          <Button size="sm" variant={quote.total_inr === totalLowest ? 'primary' : 'secondary'} onClick={() => onOrder?.({medicine: selected, quote})}>Choose this pharmacy</Button>
+          <details className="quote-details">
+            <summary>Pharmacy details</summary>
+            <dl className="detail-grid">
+              <div><dt>Pharmacist</dt><dd>{quote.pharmacistName}</dd></div>
+              <div><dt>Licence</dt><dd>{quote.licenseNumber}</dd></div>
+              <div><dt>Address</dt><dd>{quote.address}</dd></div>
+              <div><dt>Phone</dt><dd>{quote.phone}</dd></div>
+            </dl>
+          </details>
+          <Button size="sm" variant={quote.totalPayable === totalLowest ? 'primary' : 'secondary'} onClick={() => onOrder?.({medicine: selected, quote})}>Choose this pharmacy</Button>
         </article>)}</div>
+        <small className="fine-print">Prices, stock and distances are recorded demo data. Delivery fee and ETA are synthetic estimates, not live quotes.</small>
       </>}
     </div>}
     {busy && <p role="status">Preparing order…</p>}
   </Panel>
 }
 
-export function OrderPreviewPanel({order, elderId, pending, onConfirm, onCancel, busy}) {
+export function OrderPreviewPanel({order, elderId, pending, onConfirm, onCancel, onOrderUpdated, busy}) {
   const pharmacy = useAsync(order?.pharmacy_id ? `/users/pharmacies` : null)
   const store = (pharmacy.data || []).find(item => String(item.id) === String(order?.pharmacy_id))
   const [expired, setExpired] = useState(false)
+  const [paymentMethod, setPaymentMethod] = useState(order?.payment_method || 'CASH_ON_DELIVERY')
+  const [savingPayment, setSavingPayment] = useState(false)
+  useEffect(() => {
+    if (order?.payment_method) setPaymentMethod(order.payment_method)
+  }, [order?.id, order?.payment_method])
+  async function changePayment(nextMethod) {
+    if (!order?.id) return
+    setPaymentMethod(nextMethod)
+    setSavingPayment(true)
+    try {
+      const updated = await apiPatch(`/orders/${order.id}`, {payment_method: nextMethod})
+      onOrderUpdated?.(updated)
+    } catch { /* fallback kept on confirm */ }
+    finally { setSavingPayment(false) }
+  }
   useEffect(() => {
     if (!pending?.expiresAt) return undefined
     const timer = setInterval(() => setExpired(Date.now() > new Date(pending.expiresAt).getTime()), 1000)
@@ -169,12 +242,12 @@ export function OrderPreviewPanel({order, elderId, pending, onConfirm, onCancel,
     <dl className="detail-grid">
       <div><dt>Pharmacy</dt><dd>{store?.name || `Pharmacy ${order.pharmacy_id}`}</dd></div>
       <div><dt>Delivery address</dt><dd>{order.delivery_address || 'Saved address (confirm with voice)'}</dd></div>
-      <div><dt>Payment</dt><dd>{statusLabel(order.payment_method)} — collected on delivery</dd></div>
+      <div><dt>Payment (on delivery)</dt><dd><Select aria-label="Payment method" disabled={savingPayment || busy} value={paymentMethod} onChange={event => changePayment(event.target.value)} options={[{value: 'CASH_ON_DELIVERY', label: 'Cash on Delivery'}, {value: 'UPI_ON_DELIVERY', label: 'UPI on Delivery'}]}/></dd></div>
       <div><dt>Prescription</dt><dd>{order.requires_prescription ? (order.prescription_verified ? 'Verified' : 'Pharmacist review required') : 'Not required'}</dd></div>
     </dl>
     <div className="order-total"><span>Total payable</span><strong>{moneyExact.format(order.total_amount_inr)}</strong></div>
     {order.has_pending_changes && <div className="inline-warning"><AlertTriangle size={16}/> A pharmacist-proposed change is awaiting your approval.</div>}
-    <div className="panel-actions end"><Button onClick={onCancel}>Cancel draft</Button><Button variant="primary" disabled={busy || expired} onClick={onConfirm}><Check size={16}/> Confirm order</Button></div>
+    <div className="panel-actions end"><Button onClick={onCancel}>Cancel draft</Button><Button variant="primary" disabled={busy || expired || savingPayment} onClick={() => onConfirm?.(paymentMethod)}><Check size={16}/> Confirm order</Button></div>
     <small className="fine-print">Voice alone never places an order. This confirmation is bound to one draft and one idempotency key.</small>
   </Panel>
 }
@@ -308,14 +381,14 @@ export function ErrorPanel({payload}) {
   </Panel>
 }
 
-export function PanelHost({panel, context, onClose, onMinimize, onPrefs, onConfirmPending, pendingBusy}) {
+export function PanelHost({panel, context, onClose, onMinimize, onToggleSize, expanded = false, onPrefs, onConfirmPending, pendingBusy}) {
   if (!panel) return null
   const common = {elderId: context.elderId, pharmacyId: context.pharmacyId}
   let body
   switch (panel.type) {
-    case 'MedicineBoxPanel': body = <MedicineBoxPanel {...common}/>; break
-    case 'MedicineSearchPanel': body = <MedicineSearchPanel {...common} initialCode={panel.payload?.code} onOrder={context.onChooseQuote}/>; break
-    case 'OrderPreviewPanel': body = <OrderPreviewPanel {...common} order={panel.payload?.order} pending={context.pending} busy={pendingBusy} onConfirm={onConfirmPending} onCancel={context.onCancelDraft}/>; break
+    case 'MedicineBoxPanel': body = <MedicineBoxPanel {...common} boxRevision={context.boxRevision}/>; break
+    case 'MedicineSearchPanel': body = <MedicineSearchPanel {...common} initialCode={panel.payload?.code} initialQuery={panel.payload?.query} onOrder={context.onChooseQuote}/>; break
+    case 'OrderPreviewPanel': body = <OrderPreviewPanel {...common} order={panel.payload?.order} pending={context.pending} busy={pendingBusy} onConfirm={onConfirmPending} onCancel={context.onCancelDraft} onOrderUpdated={context.onOrderUpdated}/>; break
     case 'PrescriptionViewer': body = <PrescriptionViewer {...common}/>; break
     case 'ReminderPanel': body = <ReminderPanel {...common}/>; break
     case 'OrderTrackingPanel': body = <OrderTrackingPanel {...common} orderId={panel.payload?.orderId}/>; break
@@ -327,6 +400,7 @@ export function PanelHost({panel, context, onClose, onMinimize, onPrefs, onConfi
     <div className="context-panel-head">
       <div><span className="eyebrow">ASSISTANT RESULT</span><h2>{panel.title || 'Details'}</h2></div>
       <div className="panel-controls">
+        {onToggleSize && <button aria-label={expanded ? 'Narrow panel' : 'Widen panel'} title={expanded ? 'Narrow panel' : 'Widen panel'} onClick={onToggleSize}><PanelRightClose size={15}/></button>}
         <button aria-label="Minimize panel" title="Minimize" onClick={onMinimize}><Minus size={17}/></button>
         <button aria-label="Close panel" title="Close" onClick={onClose}><X size={17}/></button>
       </div>
